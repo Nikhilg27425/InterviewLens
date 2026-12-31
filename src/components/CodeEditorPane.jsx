@@ -261,6 +261,14 @@ function SkeletonCard({ idx }) {
   )
 }
 
+// How a change was made, as told to onCodeChange(code, source)
+const editSource = (inputType = '') => (
+  inputType === 'insertFromPaste' ? 'paste' :
+  inputType === 'insertFromDrop'  ? 'drop'  :
+  inputType.startsWith('history') ? 'undo'  :
+  inputType.startsWith('delete')  ? 'delete' : 'type'
+)
+
 // ── Main exported component ──────────────────────────────────────────────────
 export default function CodeEditorPane({
   code = '',
@@ -329,7 +337,7 @@ export default function CodeEditorPane({
       const ta = textareaRef.current
       const s = ta.selectionStart, en = ta.selectionEnd
       const next = code.substring(0, s) + '  ' + code.substring(en)
-      onCodeChange(next)
+      onCodeChange(next, 'tab')
       requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = s + 2 })
     }
     // Ctrl+/ — comment toggle (basic)
@@ -342,7 +350,7 @@ export default function CodeEditorPane({
       lines[start] = lines[start].startsWith(prefix)
         ? lines[start].slice(prefix.length)
         : prefix + lines[start]
-      onCodeChange(lines.join('\n'))
+      onCodeChange(lines.join('\n'), 'comment')
     }
   }, [readOnly, code, onCodeChange, language])
 
@@ -416,7 +424,7 @@ export default function CodeEditorPane({
 
   // ── Reset ──
   const handleReset = useCallback(() => {
-    onCodeChange(starterCode)
+    onCodeChange(starterCode, 'reset')
     setTestResults([])
     setCustomResult(null)
   }, [starterCode, onCodeChange])
@@ -571,7 +579,7 @@ export default function CodeEditorPane({
           ref={textareaRef}
           value={code}
           readOnly={readOnly}
-          onChange={(e) => !readOnly && onCodeChange?.(e.target.value)}
+          onChange={(e) => !readOnly && onCodeChange?.(e.target.value, editSource(e.nativeEvent.inputType))}
           onKeyDown={handleKeyDown}
           onScroll={syncScroll}
           spellCheck={false}

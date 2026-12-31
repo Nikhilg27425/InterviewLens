@@ -77,7 +77,7 @@ def setup_db():
 
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", TEST_URL)
+    cfg.attributes["database_url"] = TEST_URL
     command.upgrade(cfg, "head")
     asyncio.run(_ensure_enums())
 
@@ -117,6 +117,8 @@ def app():
     _orig_sl = _db_base.AsyncSessionLocal
     _db_base.AsyncSessionLocal = _TestSession
     _sess_routes.AsyncSessionLocal = _TestSession
+    import app.main as _main
+    _main.engine = _test_engine   # startup create_all
 
     yield _app
 

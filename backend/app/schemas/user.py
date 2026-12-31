@@ -5,10 +5,10 @@ from app.models.user import UserRole
 
 
 class UserCreate(BaseModel):
+    """Public sign-up. Deliberately has no `role`: it always creates an interviewer."""
     email: EmailStr
     full_name: str
     password: str
-    role: UserRole = UserRole.interviewer
     company: str | None = None
 
     @field_validator("password")

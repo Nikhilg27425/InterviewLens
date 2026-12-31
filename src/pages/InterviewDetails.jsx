@@ -10,12 +10,15 @@ import {
 import { sessionsAPI, analyticsAPI, signalsAPI, submissionsAPI } from '../services/api'
 import { loadSessionProblems } from '../services/problems'
 import InviteControls from '../components/InviteControls'
+import CodeReplay from '../components/CodeReplay'
 
-const tabs = ['Evaluation', 'Submissions', 'Similarity Analysis']
+const tabs = ['Evaluation', 'Code Replay', 'Submissions', 'Similarity Analysis']
 
 const titleCase = (s = '') => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 const fmtElapsed = (s) =>
   s == null ? '—' : `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+
+const SOURCE_LABELS = { past_submission: 'earlier candidate: ' }
 
 const RISK_STYLE = {
   critical: { box: 'border-red-200 bg-red-50',       text: 'text-red-600',    Icon: AlertTriangle },
@@ -290,7 +293,7 @@ export default function InterviewDetails() {
           color="purple"
           hint={`${submissions.length} code runs`}
         />
-        <ScoreTile label="Integrity" value={scores ? `${Math.round(scores.integrity_score)}/100` : '—'} color="orange" hint={`${signals.length} proctoring signals`} />
+        <ScoreTile label="Integrity" value={scores?.integrity_score != null ? `${Math.round(scores.integrity_score)}/100` : '—'} color="orange" hint={scores?.data_quality === 'insufficient' ? 'Not enough monitoring data to score' : `${signals.length} proctoring signals`} />
       </div>
 
       {/* Main content */}
@@ -403,6 +406,8 @@ export default function InterviewDetails() {
               </div>
             )}
 
+            {activeTab === 'Code Replay' && <CodeReplay sessionId={id} problemTitle={problemTitle} />}
+
             {activeTab === 'Submissions' && (
               submissions.length ? (
                 <div className="space-y-2">
@@ -426,7 +431,7 @@ export default function InterviewDetails() {
                         <p className="text-sm font-semibold text-gray-900">{problemTitle(r.problem_id)} · {r.language}</p>
                         <p className="text-xs text-gray-500">
                           Structural {Math.round(r.structural_score)}% · Token {Math.round(r.token_score)}% · Literal {Math.round(r.literal_score)}%
-                          {r.matched_source && ` · vs ${r.matched_source}`}
+                          {r.matched_source && ` · vs ${SOURCE_LABELS[r.source_type] ?? ''}${r.matched_source}`}
                         </p>
                       </div>
                       <span className={`text-sm font-bold ${r.is_flagged ? 'text-red-600' : 'text-gray-700'}`}>{Math.round(r.overall_score)}%</span>
@@ -439,7 +444,7 @@ export default function InterviewDetails() {
               ) : (
                 <div className="text-center py-8 text-gray-400">
                   <ShieldAlert size={40} className="mx-auto mb-3 opacity-40" />
-                  <p className="text-sm">No similarity reports yet — they’re generated from code snapshots during the session.</p>
+                  <p className="text-sm">No matches found. Code is compared with your earlier candidates’ submissions and the known solutions saved for each problem.</p>
                 </div>
               )
             )}

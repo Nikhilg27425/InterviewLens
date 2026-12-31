@@ -11,9 +11,10 @@ from app.models.session import InterviewSession, SessionStatus
 from app.models.problem import Problem
 from app.models.user import User, UserRole
 from app.schemas.session import (
-    SessionCreate, SessionUpdate, SessionOut, SessionSummary, InviteStatus, InvitePreview,
+    SessionCreate, SessionUpdate, SessionOut, SessionSummary, SessionPublic, InviteStatus, InvitePreview,
 )
 from app.services import email as mailer
+from app.services.editlog import expect_recording
 from app.services.entitlement import (
     consume_quota_and_create_session, refund_quota, QuotaExceededError,
 )
@@ -92,6 +93,14 @@ async def _send_invite_background(
 def _out(session: InterviewSession, invite: InviteStatus | None = None) -> SessionOut:
     out = SessionOut.model_validate(session)
     out.invite = invite
+    return out
+
+
+def _for_viewer(session: InterviewSession, user: User) -> SessionOut:
+    """Candidates never see the interviewer's evaluation of them."""
+    out = _out(session)
+    if user.role == UserRole.candidate:
+        out.notes = out.ai_summary = out.final_score = None
     return out
 
 
@@ -178,7 +187,7 @@ async def create_session(
     return _out(session, invite=None)
 
 
-@router.get("/by-token/{access_token}", response_model=SessionOut)
+@router.get("/by-token/{access_token}", response_model=SessionPublic)
 async def get_session_by_token(
     access_token: str,
     db: AsyncSession = Depends(get_db),
@@ -208,7 +217,7 @@ async def get_session(
         raise HTTPException(403, "Not your session")
     if current_user.role == UserRole.candidate and session.candidate_id != current_user.id:
         raise HTTPException(403, "Not your session")
-    return session
+    return _for_viewer(session, current_user)
 
 
 @router.patch("/{session_id}", response_model=SessionOut)
@@ -242,6 +251,7 @@ async def start_session(
         return session  # idempotent
     session.status = SessionStatus.active
     session.started_at = session.started_at or datetime.now(timezone.utc)
+    await expect_recording(db, session.id)
     await db.flush()
     await db.refresh(session)
     return session
@@ -342,6 +352,7 @@ async def join_session(
     if session.status != SessionStatus.active:
         session.status = SessionStatus.active
         session.started_at = session.started_at or datetime.now(timezone.utc)
+        await expect_recording(db, session.id)
         await db.flush()
         await db.refresh(session)
-    return session
+    return _for_viewer(session, current_user)

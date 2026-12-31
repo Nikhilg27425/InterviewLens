@@ -1,8 +1,10 @@
 """
 Analytics API — behavioral timeline, code snapshots, similarity analysis.
 """
+import asyncio
 import uuid
 import json
+from dataclasses import asdict
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +13,6 @@ from sqlalchemy import select, func
 from app.db.base import get_db
 from app.models.snapshot import CodeSnapshot
 from app.models.similarity import SimilarityReport
-from app.models.submission import Submission
 from app.models.problem import Problem
 from app.models.user import User
 from app.models.signal import ProctoringSignal, RiskLevel
@@ -19,8 +20,15 @@ from app.models.session import InterviewSession, SessionStatus
 from app.schemas.analytics import (
     SnapshotCreate, BehavioralTimeline, EngagementPoint, SimilarityReportOut,
 )
+from app.services.analytics import genuine_reports, score_session
+from app.services.session_rules import (
+    FINAL_GRACE_SECONDS, ensure_candidate_can_work, ensure_problem_in_session, trusted_elapsed,
+)
+from app.services.references import load_corpus, starter_code
 from app.services.similarity import compare_against_corpus
-from app.api.deps import get_current_user, get_session_for_user, require_interviewer
+from app.api.deps import (
+    get_current_user, get_session_for_candidate, get_session_for_interviewer, require_interviewer,
+)
 from app.websocket.manager import manager
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -36,7 +44,11 @@ async def save_snapshot(
     current_user: User = Depends(get_current_user),
 ):
     """Called from the frontend every 30s or on significant code change."""
-    await get_session_for_user(body.session_id, db, current_user)
+    session = await get_session_for_candidate(body.session_id, db, current_user)
+    ensure_candidate_can_work(session, FINAL_GRACE_SECONDS)
+    if body.problem_id:
+        ensure_problem_in_session(session, body.problem_id)
+    elapsed = trusted_elapsed(session, body.elapsed_seconds)
     # Get previous snapshot to compute delta
     prev_result = await db.execute(
         select(CodeSnapshot)
@@ -62,15 +74,15 @@ async def save_snapshot(
         chars_added=chars_added,
         chars_removed=chars_removed,
         keystroke_rate=body.keystroke_rate,
-        elapsed_seconds=body.elapsed_seconds,
+        elapsed_seconds=elapsed,
     )
     db.add(snap)
     await db.flush()
 
-    # Async similarity check against the starter code
-    if body.problem_id:
+    # Similarity check, off the request path; pointless if nothing changed since the last one
+    if body.problem_id and not (prev and prev.source_code == body.source_code and prev.language == body.language):
         background.add_task(
-            _run_similarity_check,
+            run_similarity_check,
             body.session_id,
             body.problem_id,
             body.language,
@@ -83,71 +95,90 @@ async def save_snapshot(
         str(body.session_id),
         {
             "type":           "snapshot",
-            "elapsed_seconds": body.elapsed_seconds,
+            "elapsed_seconds": elapsed,
             "char_count":      len(body.source_code),
             "chars_added":     chars_added,
             "keystroke_rate":  body.keystroke_rate,
             "language":        body.language,
         },
+        staff_only=True,
     )
 
     return {"saved": True}
 
 
-async def _run_similarity_check(session_id, problem_id, language, source_code):
-    """Background task: compare candidate code against starter/reference corpus."""
+async def _check_similarity(
+    db: AsyncSession, session: InterviewSession, problem: Problem, language: str, source_code: str,
+) -> tuple[SimilarityReport | None, bool]:
+    """Compare code with everything we know about this problem.
+
+    Keeps one report per problem and language: the strongest match seen so far.
+    Returns (report, whether it has just become flagged).
+    """
+    corpus = await load_corpus(db, session, problem, language)
+    if not corpus:
+        return None, False
+    # CPU-bound: keep it off the event loop that serves the live WebSockets
+    match = await asyncio.to_thread(
+        compare_against_corpus, source_code, language, corpus, starter_code(problem, language))
+    if not match:
+        return None, False
+
+    report = (await db.execute(
+        select(SimilarityReport).where(
+            SimilarityReport.session_id == session.id,
+            SimilarityReport.problem_id == problem.id,
+            SimilarityReport.language == language,
+            genuine_reports(),
+        ).order_by(SimilarityReport.is_flagged.desc(), SimilarityReport.overall_score.desc()).limit(1)
+    )).scalar_one_or_none()
+
+    r = match.result
+    if report and (report.is_flagged, report.overall_score) >= (r.is_flagged, r.overall_score * 100):
+        return report, False
+    newly_flagged = r.is_flagged and not (report and report.is_flagged)
+    if not report:
+        report = SimilarityReport(session_id=session.id, problem_id=problem.id, language=language)
+        db.add(report)
+    report.overall_score = r.overall_score * 100
+    report.structural_score = r.structural_score * 100
+    report.token_score = r.token_score * 100
+    report.literal_score = r.literal_score * 100
+    report.matched_source = match.label
+    report.source_type = match.source
+    report.is_flagged = r.is_flagged
+    report.diff_json = r.diff_json
+    report.analyzed_at = datetime.now(timezone.utc)
+    await db.flush()
+    return report, newly_flagged
+
+
+async def run_similarity_check(session_id, problem_id, language, source_code):
+    """Background task for snapshots and final submissions."""
     from app.db.base import AsyncSessionLocal
-    from sqlalchemy.orm import selectinload
 
     async with AsyncSessionLocal() as db:
-        prob = (await db.execute(
-            select(Problem).options(selectinload(Problem.test_cases)).where(Problem.id == problem_id)
-        )).scalar_one_or_none()
-        if not prob:
+        session = await db.get(InterviewSession, session_id)
+        problem = await db.get(Problem, problem_id)
+        if not session or not problem:
             return
-
-        try:
-            starter = json.loads(prob.starter_code or "{}")
-        except Exception:
-            starter = {}
-
-        corpus = [{"label": f"starter_{lang}", "code": code} for lang, code in starter.items() if code]
-        if not corpus:
-            return
-
-        result_tuple = compare_against_corpus(source_code, language, corpus)
-        if not result_tuple:
-            return
-
-        result, matched_label = result_tuple
-
-        report = SimilarityReport(
-            session_id=session_id,
-            problem_id=problem_id,
-            language=language,
-            overall_score=result.overall_score * 100,
-            structural_score=result.structural_score * 100,
-            token_score=result.token_score * 100,
-            literal_score=result.literal_score * 100,
-            matched_source=matched_label,
-            source_type="internal",
-            is_flagged=result.is_flagged,
-            diff_json=result.diff_json,
-        )
-        db.add(report)
+        report, newly_flagged = await _check_similarity(db, session, problem, language, source_code)
         await db.commit()
-
-        # Broadcast to interviewer if flagged
-        if result.is_flagged:
-            await manager.broadcast_to_session(
-                str(session_id),
-                {
-                    "type":          "similarity_alert",
-                    "overall_score": report.overall_score,
-                    "is_flagged":    True,
-                    "language":      language,
-                },
-            )
+        if not newly_flagged:
+            return
+        await manager.broadcast_to_session(
+            str(session_id),
+            {
+                "type":           "similarity_alert",
+                "problem_id":     str(problem_id),
+                "overall_score":  report.overall_score,
+                "is_flagged":     True,
+                "language":       language,
+                "matched_source": report.matched_source,
+                "source_type":    report.source_type,
+            },
+            staff_only=True,
+        )
 
 
 # ── Behavioral timeline ───────────────────────────────────────────────────────
@@ -158,7 +189,7 @@ async def get_behavioral_timeline(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    await get_session_for_user(session_id, db, current_user)
+    session = await get_session_for_interviewer(session_id, db, current_user)
     # Engagement from snapshots
     snaps_result = await db.execute(
         select(CodeSnapshot)
@@ -193,22 +224,14 @@ async def get_behavioral_timeline(
         for s in sigs_result.scalars().all()
     ]
 
-    # Composite scores
-    high_risk_sigs = [s for s in signals if s["risk_level"] in ("high", "critical")]
-    risk_score = min(100.0, len(high_risk_sigs) * 15.0)
-
-    avg_keystroke = (
-        sum(e.keystroke_rate for e in engagement) / len(engagement)
-        if engagement else 0.0
-    )
-    focus_score = min(100.0, avg_keystroke * 10)
+    scores = (await score_session(db, session)).scores
 
     return BehavioralTimeline(
         session_id=session_id,
         engagement=engagement,
         signals=signals,
-        risk_score=risk_score,
-        focus_score=focus_score,
+        risk_score=scores.risk_score,
+        focus_score=scores.focus_score,
     )
 
 
@@ -220,10 +243,10 @@ async def get_similarity_reports(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    await get_session_for_user(session_id, db, current_user)
+    await get_session_for_interviewer(session_id, db, current_user)
     result = await db.execute(
         select(SimilarityReport)
-        .where(SimilarityReport.session_id == session_id)
+        .where(SimilarityReport.session_id == session_id, genuine_reports())
         .order_by(SimilarityReport.overall_score.desc())
     )
     return result.scalars().all()
@@ -239,42 +262,14 @@ async def run_similarity_now(
     current_user: User = Depends(get_current_user),
 ):
     """On-demand similarity scan (triggered by interviewer)."""
-    await get_session_for_user(session_id, db, current_user)
-    prob = (await db.execute(
-        select(Problem).where(Problem.id == problem_id)
-    )).scalar_one_or_none()
-    if not prob:
+    session = await get_session_for_interviewer(session_id, db, current_user)
+    ensure_problem_in_session(session, problem_id)
+    problem = await db.get(Problem, problem_id)
+    if not problem:
         raise HTTPException(404, "Problem not found")
 
-    try:
-        starter = json.loads(prob.starter_code or "{}")
-    except Exception:
-        starter = {}
-
-    corpus = [{"label": f"starter_{lang}", "code": code} for lang, code in starter.items() if code]
-    result_tuple = compare_against_corpus(source_code, language, corpus)
-    if not result_tuple:
-        return {"message": "No corpus to compare against"}
-
-    result, matched_label = result_tuple
-
-    report = SimilarityReport(
-        session_id=session_id,
-        problem_id=problem_id,
-        language=language,
-        overall_score=result.overall_score * 100,
-        structural_score=result.structural_score * 100,
-        token_score=result.token_score * 100,
-        literal_score=result.literal_score * 100,
-        matched_source=matched_label,
-        source_type="internal",
-        is_flagged=result.is_flagged,
-        diff_json=result.diff_json,
-    )
-    db.add(report)
-    await db.flush()
-    await db.refresh(report)
-    return report
+    report, _ = await _check_similarity(db, session, problem, language, source_code)
+    return report or {"message": "Nothing to compare against"}
 
 
 # ── Computed behavioral score ─────────────────────────────────────────────────
@@ -286,44 +281,14 @@ async def get_session_score(
     current_user: User = Depends(get_current_user),
 ):
     """Return computed engagement/focus/risk/integrity scores for a session."""
-    await get_session_for_user(session_id, db, current_user)
-    from app.services.analytics import compute_scores
-
-    # Snapshots
-    snaps = (await db.execute(
-        select(CodeSnapshot)
-        .where(CodeSnapshot.session_id == session_id)
-        .order_by(CodeSnapshot.elapsed_seconds)
-    )).scalars().all()
-
-    # Signals
-    sigs = (await db.execute(
-        select(ProctoringSignal)
-        .where(ProctoringSignal.session_id == session_id)
-    )).scalars().all()
-
-    # Similarity scores
-    sim_scores = [
-        r.overall_score for r in (await db.execute(
-            select(SimilarityReport).where(SimilarityReport.session_id == session_id)
-        )).scalars().all()
-    ]
-
-    result = compute_scores(
-        snapshots=[{"elapsed_seconds": s.elapsed_seconds, "keystroke_rate": s.keystroke_rate, "char_count": s.char_count} for s in snaps],
-        signals=[{"risk_level": s.risk_level.value, "signal_type": s.signal_type.value} for s in sigs],
-        similarity_scores=sim_scores,
-    )
-
+    session = await get_session_for_interviewer(session_id, db, current_user)
+    result = await score_session(db, session)
     return {
-        "session_id":       str(session_id),
-        "engagement_score": result.engagement_score,
-        "focus_score":      result.focus_score,
-        "risk_score":       result.risk_score,
-        "integrity_score":  result.integrity_score,
-        "summary":          result.summary,
-        "signal_count":     len(sigs),
-        "snapshot_count":   len(snaps),
+        "session_id":     str(session_id),
+        **asdict(result.scores),
+        "findings":       [asdict(f) for f in result.findings],
+        "signal_count":   result.signal_count,
+        "snapshot_count": result.snapshot_count,
     }
 
 

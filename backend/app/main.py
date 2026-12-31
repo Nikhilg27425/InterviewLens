@@ -5,10 +5,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from sqlalchemy import text
 
 from app.core.config import settings
 from app.db.base import engine, Base
-from app.api.routes import auth, problems, sessions, submissions, signals, analytics, execute, subscriptions
+from app.models.signal import ADD_SIGNAL_TYPES_SQL
+from app.api.routes import auth, problems, sessions, submissions, signals, analytics, execute, subscriptions, editlog, references, followups
 from app.websocket.router import router as ws_router
 
 # Import all models so SQLAlchemy metadata is populated before create_all
@@ -20,6 +22,8 @@ async def lifespan(app: FastAPI):
     # Create all tables on startup (use Alembic migrations in production)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # create_all never extends an existing enum
+        await conn.execute(text(ADD_SIGNAL_TYPES_SQL))
     yield
     await engine.dispose()
 
@@ -47,10 +51,13 @@ app.add_middleware(
 API = "/api"
 app.include_router(auth.router,        prefix=API)
 app.include_router(problems.router,    prefix=API)
+app.include_router(references.router,  prefix=API)
 app.include_router(sessions.router,    prefix=API)
 app.include_router(submissions.router, prefix=API)
 app.include_router(signals.router,     prefix=API)
 app.include_router(analytics.router,   prefix=API)
+app.include_router(editlog.router,     prefix=API)
+app.include_router(followups.router,   prefix=API)
 app.include_router(execute.router,        prefix=API)   # Judge0 CORS proxy
 app.include_router(subscriptions.router, prefix=API)
 

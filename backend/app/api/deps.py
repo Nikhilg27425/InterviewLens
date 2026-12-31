@@ -65,3 +65,20 @@ async def get_session_for_user(session_id, db: AsyncSession, user: User):
     if user.role != UserRole.admin and user.id not in (sess.interviewer_id, sess.candidate_id):
         raise HTTPException(status_code=403, detail="Not your session")
     return sess
+
+
+async def get_session_for_interviewer(session_id, db: AsyncSession, user: User):
+    """Like get_session_for_user, but never lets the candidate in — for monitoring
+    data that would tell them what has been detected."""
+    sess = await get_session_for_user(session_id, db, user)
+    if user.role != UserRole.admin and user.id != sess.interviewer_id:
+        raise HTTPException(status_code=403, detail="Interviewers only")
+    return sess
+
+
+async def get_session_for_candidate(session_id, db: AsyncSession, user: User):
+    """The session's own candidate only — nobody else may record evidence about them."""
+    sess = await get_session_for_user(session_id, db, user)
+    if user.id != sess.candidate_id:
+        raise HTTPException(status_code=403, detail="Candidates only")
+    return sess

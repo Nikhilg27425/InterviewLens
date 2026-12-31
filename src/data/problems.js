@@ -8,6 +8,7 @@
  *
  * Starter code for each language reads from stdin, calls the function,
  * and prints the result — so Judge0 can do exact output comparison.
+ * It must never contain a working solution: every candidate sees it.
  */
 
 export const PROBLEMS = [
@@ -43,37 +44,26 @@ rl.on('line', l => lines.push(l.trim()));
 rl.on('close', () => {
   const nums = lines[0].split(' ').map(Number);
   const target = Number(lines[1]);
+  console.log(twoSum(nums, target).join(' '));
+});
 
-  function twoSum(nums, target) {
-    const map = new Map();
-    for (let i = 0; i < nums.length; i++) {
-      const comp = target - nums[i];
-      if (map.has(comp)) return [map.get(comp), i];
-      map.set(nums[i], i);
-    }
-    return [];
-  }
-
-  const result = twoSum(nums, target);
-  console.log(result.join(' '));
-});`,
+function twoSum(nums, target) {
+  // Write your solution here
+  return [];
+}
+`,
 
       Python: `import sys
 
 def two_sum(nums, target):
-    seen = {}
-    for i, n in enumerate(nums):
-        comp = target - n
-        if comp in seen:
-            return [seen[comp], i]
-        seen[n] = i
+    # Write your solution here
     return []
 
 lines = sys.stdin.read().split('\\n')
 nums = list(map(int, lines[0].split()))
 target = int(lines[1])
-result = two_sum(nums, target)
-print(' '.join(map(str, result)))`,
+print(' '.join(map(str, two_sum(nums, target))))
+`,
 
       TypeScript: `import * as readline from 'readline';
 const rl = readline.createInterface({ input: process.stdin });
@@ -82,31 +72,23 @@ rl.on('line', (l: string) => lines.push(l.trim()));
 rl.on('close', () => {
   const nums = lines[0].split(' ').map(Number);
   const target = Number(lines[1]);
-
-  function twoSum(nums: number[], target: number): number[] {
-    const map = new Map<number, number>();
-    for (let i = 0; i < nums.length; i++) {
-      const comp = target - nums[i];
-      if (map.has(comp)) return [map.get(comp)!, i];
-      map.set(nums[i], i);
-    }
-    return [];
-  }
-
   console.log(twoSum(nums, target).join(' '));
-});`,
+});
+
+function twoSum(nums: number[], target: number): number[] {
+  // Write your solution here
+  return [];
+}
+`,
 
       Java: `import java.util.*;
+
 public class Main {
   public static int[] twoSum(int[] nums, int target) {
-    Map<Integer,Integer> map = new HashMap<>();
-    for (int i = 0; i < nums.length; i++) {
-      int comp = target - nums[i];
-      if (map.containsKey(comp)) return new int[]{map.get(comp), i};
-      map.put(nums[i], i);
-    }
-    return new int[]{};
+    // Write your solution here
+    return new int[]{-1, -1};
   }
+
   public static void main(String[] args) {
     Scanner sc = new Scanner(System.in);
     String[] parts = sc.nextLine().trim().split(" ");
@@ -115,19 +97,17 @@ public class Main {
     int[] res = twoSum(nums, target);
     System.out.println(res[0] + " " + res[1]);
   }
-}`,
+}
+`,
 
       'C++': `#include <bits/stdc++.h>
 using namespace std;
+
 vector<int> twoSum(vector<int>& nums, int target) {
-  unordered_map<int,int> m;
-  for (int i = 0; i < (int)nums.size(); i++) {
-    int comp = target - nums[i];
-    if (m.count(comp)) return {m[comp], i};
-    m[nums[i]] = i;
-  }
-  return {};
+  // Write your solution here
+  return {-1, -1};
 }
+
 int main() {
   string line; int target;
   getline(cin, line); cin >> target;
@@ -136,7 +116,8 @@ int main() {
   while (ss >> x) nums.push_back(x);
   auto res = twoSum(nums, target);
   cout << res[0] << " " << res[1] << endl;
-}`,
+}
+`,
     },
   },
 
@@ -169,92 +150,67 @@ int main() {
       JavaScript: `const readline = require('readline');
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', s => {
-  function isValid(s) {
-    const stack = [];
-    const map = { ')': '(', '}': '{', ']': '[' };
-    for (const c of s) {
-      if ('({['.includes(c)) stack.push(c);
-      else if (stack.pop() !== map[c]) return false;
-    }
-    return stack.length === 0;
-  }
-  console.log(isValid(s.trim()).toString());
+  console.log(String(isValid(s.trim())));
   rl.close();
-});`,
+});
+
+function isValid(s) {
+  // Write your solution here
+  return false;
+}
+`,
 
       Python: `import sys
-s = sys.stdin.readline().strip()
 
 def is_valid(s):
-    stack = []
-    mapping = {')': '(', '}': '{', ']': '['}
-    for c in s:
-        if c in '({[':
-            stack.append(c)
-        elif not stack or stack.pop() != mapping[c]:
-            return False
-    return len(stack) == 0
+    # Write your solution here
+    return False
 
-print(str(is_valid(s)).lower())`,
+s = sys.stdin.readline().strip()
+print(str(is_valid(s)).lower())
+`,
 
       TypeScript: `import * as readline from 'readline';
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (s: string) => {
-  function isValid(s: string): boolean {
-    const stack: string[] = [];
-    const map: Record<string,string> = { ')': '(', '}': '{', ']': '[' };
-    for (const c of s) {
-      if ('({['.includes(c)) stack.push(c);
-      else if (stack.pop() !== map[c]) return false;
-    }
-    return stack.length === 0;
-  }
-  console.log(isValid(s.trim()).toString());
+  console.log(String(isValid(s.trim())));
   rl.close();
-});`,
+});
+
+function isValid(s: string): boolean {
+  // Write your solution here
+  return false;
+}
+`,
 
       Java: `import java.util.*;
+
 public class Main {
   public static boolean isValid(String s) {
-    Deque<Character> stack = new ArrayDeque<>();
-    for (char c : s.toCharArray()) {
-      if (c=='('||c=='{'||c=='[') stack.push(c);
-      else {
-        if (stack.isEmpty()) return false;
-        char t = stack.pop();
-        if (c==')' && t!='(') return false;
-        if (c=='}' && t!='{') return false;
-        if (c==']' && t!='[') return false;
-      }
-    }
-    return stack.isEmpty();
+    // Write your solution here
+    return false;
   }
+
   public static void main(String[] args) {
     Scanner sc = new Scanner(System.in);
     System.out.println(isValid(sc.nextLine().trim()));
   }
-}`,
+}
+`,
 
       'C++': `#include <bits/stdc++.h>
 using namespace std;
+
 bool isValid(string s) {
-  stack<char> st;
-  for (char c : s) {
-    if (c=='('||c=='{'||c=='[') st.push(c);
-    else {
-      if (st.empty()) return false;
-      char t = st.top(); st.pop();
-      if (c==')' && t!='(') return false;
-      if (c=='}' && t!='{') return false;
-      if (c==']' && t!='[') return false;
-    }
-  }
-  return st.empty();
+  // Write your solution here
+  return false;
 }
+
 int main() {
   string s; cin >> s;
   cout << (isValid(s) ? "true" : "false") << endl;
-}`,
+}
+`,
     },
   },
 
@@ -269,7 +225,7 @@ int main() {
     examples: [
       {
         input: 'LRUCache(2) → put(1,1) → put(2,2) → get(1) → put(3,3) → get(2) → put(4,4) → get(1) → get(3) → get(4)',
-        output: 'null null null 1 null -1 null -1 3 4',
+        output: 'null null 1 null -1 null -1 3 4',
         explanation: 'After put(3,3) key 2 is evicted; after put(4,4) key 1 is evicted.',
       },
     ],
@@ -283,7 +239,7 @@ int main() {
       {
         label: 'cap=2, standard sequence',
         stdin: '2\nput 1 1\nput 2 2\nget 1\nput 3 3\nget 2\nput 4 4\nget 1\nget 3\nget 4',
-        expected: 'null null null 1 null -1 null -1 3 4',
+        expected: 'null null 1 null -1 null -1 3 4',
       },
       {
         label: 'cap=1, overwrite',
@@ -296,63 +252,46 @@ int main() {
       JavaScript: `const readline = require('readline');
 const rl = readline.createInterface({ input: process.stdin });
 const lines = [];
+
+class LRUCache {
+  constructor(capacity) {
+    // Write your solution here
+  }
+  get(key) {
+    return -1;
+  }
+  put(key, value) {
+  }
+}
+
 rl.on('line', l => lines.push(l.trim()));
 rl.on('close', () => {
-  const capacity = parseInt(lines[0]);
-
-  class LRUCache {
-    constructor(cap) {
-      this.cap = cap;
-      this.map = new Map();
-    }
-    get(key) {
-      if (!this.map.has(key)) return -1;
-      const val = this.map.get(key);
-      this.map.delete(key);
-      this.map.set(key, val);
-      return val;
-    }
-    put(key, value) {
-      if (this.map.has(key)) this.map.delete(key);
-      else if (this.map.size >= this.cap)
-        this.map.delete(this.map.keys().next().value);
-      this.map.set(key, value);
-    }
-  }
-
-  const cache = new LRUCache(capacity);
+  const cache = new LRUCache(parseInt(lines[0]));
   const out = [];
-  for (let i = 1; i < lines.length; i++) {
-    const parts = lines[i].split(' ');
+  for (const line of lines.slice(1)) {
+    const parts = line.split(' ');
     if (parts[0] === 'get') out.push(cache.get(parseInt(parts[1])));
     else { cache.put(parseInt(parts[1]), parseInt(parts[2])); out.push('null'); }
   }
   console.log(out.join(' '));
-});`,
+});
+`,
 
       Python: `import sys
-from collections import OrderedDict
-
-lines = sys.stdin.read().strip().split('\\n')
-capacity = int(lines[0])
 
 class LRUCache:
-    def __init__(self, cap):
-        self.cap = cap
-        self.cache = OrderedDict()
-    def get(self, key):
-        if key not in self.cache:
-            return -1
-        self.cache.move_to_end(key)
-        return self.cache[key]
-    def put(self, key, value):
-        if key in self.cache:
-            self.cache.move_to_end(key)
-        self.cache[key] = value
-        if len(self.cache) > self.cap:
-            self.cache.popitem(last=False)
+    def __init__(self, capacity):
+        # Write your solution here
+        pass
 
-cache = LRUCache(capacity)
+    def get(self, key):
+        return -1
+
+    def put(self, key, value):
+        pass
+
+lines = sys.stdin.read().strip().split('\\n')
+cache = LRUCache(int(lines[0]))
 out = []
 for line in lines[1:]:
     parts = line.split()
@@ -361,94 +300,97 @@ for line in lines[1:]:
     else:
         cache.put(int(parts[1]), int(parts[2]))
         out.append('null')
-print(' '.join(out))`,
+print(' '.join(out))
+`,
 
       TypeScript: `import * as readline from 'readline';
 const rl = readline.createInterface({ input: process.stdin });
 const lines: string[] = [];
+
+class LRUCache {
+  constructor(capacity: number) {
+    // Write your solution here
+  }
+  get(key: number): number {
+    return -1;
+  }
+  put(key: number, value: number): void {
+  }
+}
+
 rl.on('line', (l: string) => lines.push(l.trim()));
 rl.on('close', () => {
-  const capacity = parseInt(lines[0]);
-  class LRUCache {
-    private cap: number;
-    private map: Map<number,number>;
-    constructor(cap: number) { this.cap = cap; this.map = new Map(); }
-    get(key: number): number {
-      if (!this.map.has(key)) return -1;
-      const val = this.map.get(key)!;
-      this.map.delete(key); this.map.set(key, val);
-      return val;
-    }
-    put(key: number, value: number): void {
-      if (this.map.has(key)) this.map.delete(key);
-      else if (this.map.size >= this.cap)
-        this.map.delete(this.map.keys().next().value!);
-      this.map.set(key, value);
-    }
-  }
-  const cache = new LRUCache(capacity);
+  const cache = new LRUCache(parseInt(lines[0]));
   const out: string[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const p = lines[i].split(' ');
-    if (p[0]==='get') out.push(String(cache.get(+p[1])));
-    else { cache.put(+p[1],+p[2]); out.push('null'); }
+  for (const line of lines.slice(1)) {
+    const parts = line.split(' ');
+    if (parts[0] === 'get') out.push(String(cache.get(parseInt(parts[1]))));
+    else { cache.put(parseInt(parts[1]), parseInt(parts[2])); out.push('null'); }
   }
   console.log(out.join(' '));
-});`,
+});
+`,
 
       Java: `import java.util.*;
+
+class LRUCache {
+  LRUCache(int capacity) {
+    // Write your solution here
+  }
+
+  int get(int key) {
+    return -1;
+  }
+
+  void put(int key, int value) {
+  }
+}
+
 public class Main {
-  static LinkedHashMap<Integer,Integer> cache;
-  static int cap;
-  static int get(int key){
-    if(!cache.containsKey(key)) return -1;
-    int v=cache.remove(key); cache.put(key,v); return v;
-  }
-  static void put(int key,int val){
-    cache.remove(key);
-    if(cache.size()>=cap) cache.remove(cache.keySet().iterator().next());
-    cache.put(key,val);
-  }
-  public static void main(String[] args){
-    Scanner sc=new Scanner(System.in);
-    cap=Integer.parseInt(sc.nextLine().trim());
-    cache=new LinkedHashMap<>();
-    List<String> out=new ArrayList<>();
-    while(sc.hasNextLine()){
-      String[] p=sc.nextLine().trim().split(" ");
-      if(p[0].equals("get")) out.add(String.valueOf(get(Integer.parseInt(p[1]))));
-      else { put(Integer.parseInt(p[1]),Integer.parseInt(p[2])); out.add("null"); }
+  public static void main(String[] args) {
+    Scanner sc = new Scanner(System.in);
+    LRUCache cache = new LRUCache(Integer.parseInt(sc.nextLine().trim()));
+    List<String> out = new ArrayList<>();
+    while (sc.hasNextLine()) {
+      String[] p = sc.nextLine().trim().split(" ");
+      if (p[0].equals("get")) out.add(String.valueOf(cache.get(Integer.parseInt(p[1]))));
+      else { cache.put(Integer.parseInt(p[1]), Integer.parseInt(p[2])); out.add("null"); }
     }
-    System.out.println(String.join(" ",out));
+    System.out.println(String.join(" ", out));
   }
-}`,
+}
+`,
 
       'C++': `#include <bits/stdc++.h>
 using namespace std;
-int cap;
-list<pair<int,int>> lst;
-unordered_map<int,list<pair<int,int>>::iterator> mp;
-int lget(int k){
-  if(!mp.count(k)) return -1;
-  lst.splice(lst.end(),lst,mp[k]);
-  return mp[k]->second;
-}
-void lput(int k,int v){
-  if(mp.count(k)) lst.erase(mp[k]);
-  else if((int)lst.size()>=cap){ mp.erase(lst.front().first); lst.pop_front(); }
-  lst.push_back({k,v}); mp[k]=prev(lst.end());
-}
-int main(){
-  string line; getline(cin,line); cap=stoi(line);
-  vector<string> out;
-  while(getline(cin,line)){
-    istringstream ss(line); string op; ss>>op;
-    if(op=="get"){ int k; ss>>k; out.push_back(to_string(lget(k))); }
-    else { int k,v; ss>>k>>v; lput(k,v); out.push_back("null"); }
+
+class LRUCache {
+public:
+  LRUCache(int capacity) {
+    // Write your solution here
   }
-  for(int i=0;i<(int)out.size();i++){ if(i) cout<<" "; cout<<out[i]; }
-  cout<<endl;
-}`,
+
+  int get(int key) {
+    return -1;
+  }
+
+  void put(int key, int value) {
+  }
+};
+
+int main() {
+  string line; getline(cin, line);
+  LRUCache cache(stoi(line));
+  vector<string> out;
+  while (getline(cin, line)) {
+    istringstream ss(line); string op; ss >> op;
+    if (op == "get") { int k; ss >> k; out.push_back(to_string(cache.get(k))); }
+    else { int k, v; ss >> k >> v; cache.put(k, v); out.push_back("null"); }
+  }
+  for (size_t i = 0; i < out.size(); i++) cout << (i ? " " : "") << out[i];
+  cout << endl;
+}
+`,
     },
   },
 ]

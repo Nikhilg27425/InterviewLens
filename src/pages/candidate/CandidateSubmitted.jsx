@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { CheckCircle, Clock, Shield, BarChart3, ArrowRight } from 'lucide-react'
 import Logo from '../../components/Logo'
 import { candidateSession } from '../../services/api'
+import { stopScreenShare } from '../../hooks/useScreenShare'
 
 const DIFF_COLORS = {
   Easy: 'bg-emerald-100 text-emerald-700',
@@ -19,8 +20,8 @@ export default function CandidateSubmitted() {
   const [progress, setProgress] = useState(0)
   const summary = useMemo(readSummary, [])
 
-  // The assessment is over — drop this tab's candidate credentials
-  useEffect(() => { candidateSession.clear() }, [])
+  // The assessment is over — stop sharing and drop this tab's candidate credentials
+  useEffect(() => { stopScreenShare(); candidateSession.clear() }, [])
 
   // Animate progress bar on mount
   useEffect(() => {

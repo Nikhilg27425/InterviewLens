@@ -56,7 +56,7 @@ async def register_interviewer(body: UserCreate, db: AsyncSession = Depends(get_
         email=email,
         full_name=body.full_name,
         hashed_password=hash_password(body.password),
-        role=body.role,
+        role=UserRole.interviewer,
         company=body.company,
     )
     db.add(user)
@@ -124,7 +124,7 @@ async def login_candidate(body: CandidateLogin, db: AsyncSession = Depends(get_d
     if session.candidate_email and session.candidate_email.lower() != email:
         raise HTTPException(
             status_code=403, 
-            detail=f"This session is assigned to {session.candidate_email}. Please use the correct email address."
+            detail="This session is assigned to a different email address. Use the address your invite was sent to."
         )
 
     # Get or create candidate user

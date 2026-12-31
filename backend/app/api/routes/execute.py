@@ -14,9 +14,12 @@ parallel server-side, which is fast because the server has no CORS limit.
 
 import asyncio
 import httpx
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from app.api.deps import get_current_user
 from app.core.config import settings
+from app.core.ratelimit import code_runs
+from app.models.user import User
 
 router = APIRouter(prefix="/execute", tags=["execute"])
 
@@ -57,7 +60,7 @@ class TestCase(BaseModel):
 class RunRequest(BaseModel):
     source_code: str
     language:    str
-    test_cases:  list[TestCase]
+    test_cases:  list[TestCase] = Field(max_length=100)
 
 
 class SingleRunRequest(BaseModel):
@@ -132,12 +135,12 @@ async def _run_one(client: httpx.AsyncClient, source_code: str, language: str,
 
 
 @router.post("/run")
-async def run_code(body: RunRequest):
+async def run_code(body: RunRequest, current_user: User = Depends(get_current_user)):
     """
     Run source_code against all test_cases in parallel.
     Returns list of result objects, one per test case.
-    No authentication required — this is called by the client directly.
     """
+    code_runs.check(current_user.id)
     async with httpx.AsyncClient() as client:
         results = await asyncio.gather(*[
             _run_one(client, body.source_code, body.language,
@@ -149,8 +152,9 @@ async def run_code(body: RunRequest):
 
 
 @router.post("/run-custom")
-async def run_custom(body: SingleRunRequest):
+async def run_custom(body: SingleRunRequest, current_user: User = Depends(get_current_user)):
     """Run with arbitrary stdin. Returns single result."""
+    code_runs.check(current_user.id)
     async with httpx.AsyncClient() as client:
         result = await _run_one(
             client, body.source_code, body.language, body.stdin, None, body.stdin

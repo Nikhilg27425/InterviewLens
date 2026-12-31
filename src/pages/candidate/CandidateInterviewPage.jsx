@@ -8,8 +8,11 @@ import {
 import Logo from '../../components/Logo'
 import CodeEditorPane from '../../components/CodeEditorPane'
 import { useProctoring } from '../../hooks/useProctoring'
+import { useEditRecorder } from '../../hooks/useEditRecorder'
 import { useInterviewSocket } from '../../hooks/useInterviewSocket'
 import { useWebRTC } from '../../hooks/useWebRTC'
+import { useCameraChecks } from '../../hooks/useCameraChecks'
+import { startScreenShare, useScreenShare } from '../../hooks/useScreenShare'
 import { analyticsAPI, candidateSession, sessionsAPI, submissionsAPI } from '../../services/api'
 import { loadSessionProblems } from '../../services/problems'
 
@@ -21,6 +24,13 @@ function loadDraft(sessionId) {
   try { return JSON.parse(localStorage.getItem(draftKey(sessionId))) || null } catch { return null }
 }
 const CODE_SYNC_DEBOUNCE_MS = 300
+const SHARE_GRACE_MS = 10000
+
+const CAMERA_HINTS = {
+  no_face:        'We can’t see your face. Check your light and camera angle.',
+  multiple_faces: 'Someone else seems to be in view.',
+  phone_detected: 'Please put your phone out of view.',
+}
 
 // Map a /submissions/run test result onto the editor's result shape
 const toEditorResult = (r) => ({
@@ -167,6 +177,7 @@ function InterviewWorkspace({ sessionId }) {
   const [unread, setUnread]             = useState(0)
   const [chatInput, setChatInput]       = useState('')
   const [timeWarning, setTimeWarning]   = useState(null)
+  const [clockOffset, setClockOffset]   = useState(0)   // server clock minus local clock, ms
 
   const problem = problems[currentIdx]
   const TOTAL = (session?.duration_minutes || 60) * 60
@@ -178,6 +189,8 @@ function InterviewWorkspace({ sessionId }) {
     ;(async () => {
       try {
         const { data: sess } = await sessionsAPI.get(sessionId)
+        // The server enforces the deadline, so count down on its clock, not this computer's
+        const serverOffset = sess.server_time ? new Date(sess.server_time).getTime() - Date.now() : 0
         if (sess.status === 'completed' || sess.status === 'cancelled') {
           navigate('/candidate/submitted', { replace: true })
           return
@@ -185,6 +198,7 @@ function InterviewWorkspace({ sessionId }) {
         const probs = await loadSessionProblems(sess)
         if (cancelled) return
         setSession(sess)
+        setClockOffset(serverOffset)
         setProblems(probs)
         // Restore unsaved work from this browser (refresh / accidental close)
         const draft = loadDraft(sessionId)
@@ -204,32 +218,63 @@ function InterviewWorkspace({ sessionId }) {
   // ── Countdown from the server-side start time ──
   useEffect(() => {
     if (!session) return
-    const startedAt = session.started_at ? new Date(session.started_at).getTime() : Date.now()
+    const now = () => Date.now() + clockOffset
+    const startedAt = session.started_at ? new Date(session.started_at).getTime() : now()
     const tick = () => {
-      const left = Math.max(0, Math.round(TOTAL - (Date.now() - startedAt) / 1000))
+      const left = Math.max(0, Math.round(TOTAL - (now() - startedAt) / 1000))
       setTimeLeft(left)
     }
     tick()
     const t = setInterval(tick, 1000)
     return () => clearInterval(t)
-  }, [session, TOTAL])
+  }, [session, TOTAL, clockOffset])
 
   // ── WebSocket connection ──
   const { connected, send, subscribe } = useInterviewSocket(sessionId)
 
   // ── WebRTC video streaming ──
+  const screenStream = useScreenShare()
   const { localStream, startVideo, stopVideo, connectionState } = useWebRTC({
-    role: 'candidate', send, subscribe, connected,
+    role: 'candidate', send, subscribe, connected, screenStream,
   })
   const videoRef = useRef(null)
 
   // ── Proctoring ──
-  useProctoring({
+  const { report } = useProctoring({
     sessionId,
     elapsedSeconds: elapsed,
     ws: null,   // signals go via REST batch (persisted + broadcast by the server)
     enabled: !!session,
   })
+
+  const cameraStatus = useCameraChecks({ stream: localStream, report })
+
+  // Tell the interviewer when the screen isn't shared, after a moment to fix it
+  const sharing = !!screenStream
+  const [shareError, setShareError] = useState('')
+  const hasShared = useRef(false)
+  if (sharing) hasShared.current = true
+  useEffect(() => {
+    if (!session || sharing) return undefined
+    const t = setTimeout(
+      () => report('screen_share_stopped', { reason: hasShared.current ? 'stopped sharing' : 'not sharing' }),
+      SHARE_GRACE_MS)
+    return () => clearTimeout(t)
+  }, [session, sharing, report])
+
+  const shareScreen = () => {
+    setShareError('')
+    startScreenShare().catch((err) => setShareError(err.message))
+  }
+
+  // ── Record the coding process for replay ──
+  const recorder = useEditRecorder({ sessionId, enabled: !!session })
+  const shownCode = problem ? codes[problem.id]?.[lang] ?? '' : null
+  useEffect(() => {
+    if (problem) recorder.open(problem.id, lang, shownCode)
+    // Only when another problem or language is shown; edits are recorded as they happen
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recorder, problem?.id, lang])
 
   // Latest values for timers/handlers without re-arming them every render
   const latest = useRef({})
@@ -344,9 +389,12 @@ function InterviewWorkspace({ sessionId }) {
   // ── Start camera once the session is loaded ──
   useEffect(() => {
     if (!session) return undefined
-    startVideo().catch((err) => console.error('Failed to start camera:', err))
+    startVideo().catch((err) => {
+      console.error('Failed to start camera:', err)
+      report('camera_off', { reason: 'could not start' })
+    })
     return () => stopVideo()
-  }, [session, startVideo, stopVideo])
+  }, [session, startVideo, stopVideo, report])
 
   // ── Display local video stream ──
   useEffect(() => {
@@ -377,8 +425,9 @@ function InterviewWorkspace({ sessionId }) {
     ? 'text-amber-500'
     : 'text-gray-700'
 
-  const handleCodeChange = (val) => {
+  const handleCodeChange = (val, source) => {
     keystrokes.current++
+    recorder.edit(problem.id, lang, val, source)
     setCodes((prev) => ({
       ...prev,
       [problem.id]: { ...prev[problem.id], [lang]: val },
@@ -427,6 +476,7 @@ function InterviewWorkspace({ sessionId }) {
     sessionStorage.setItem('submission_summary', JSON.stringify({
       title: session?.title, elapsed: latest.current.elapsed, problems: summary,
     }))
+    await recorder.flush()
     send({ type: 'candidate_submitted' })
     try { localStorage.removeItem(draftKey(sessionId)) } catch { /* ignore */ }
     stopVideo()
@@ -603,6 +653,17 @@ function InterviewWorkspace({ sessionId }) {
           </button>
         </div>
       </header>
+
+      {!sharing && (
+        <div role="alert" className="bg-amber-50 border-b border-amber-200 px-5 py-2 flex items-center justify-between gap-4 flex-shrink-0">
+          <p className="text-sm text-amber-900">
+            {shareError || 'Your screen isn’t being shared. Your interviewer will be told. You can keep working.'}
+          </p>
+          <button onClick={shareScreen} className="bg-amber-600 text-white text-sm font-semibold px-3 py-1.5 rounded-lg hover:bg-amber-700 flex-shrink-0">
+            Share entire screen
+          </button>
+        </div>
+      )}
 
       {/* ── Body: problem | editor ── */}
       <div className="flex flex-1 overflow-hidden">
@@ -804,12 +865,15 @@ function InterviewWorkspace({ sessionId }) {
             />
             <div className="absolute top-2 left-2 bg-red-500 text-white text-xs px-2 py-0.5 rounded-full flex items-center gap-1">
               <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
-              REC
+              LIVE
             </div>
             <div className="absolute bottom-2 left-2 text-white text-[10px] bg-black/50 px-2 py-0.5 rounded">
-              {connectionState === 'connected' ? '● Live' : connectionState}
+              {connectionState === 'connected' ? '● Connected' : connectionState}
             </div>
           </div>
+          {CAMERA_HINTS[cameraStatus] && (
+            <p role="status" className="mt-1 w-40 text-xs bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2 py-1">{CAMERA_HINTS[cameraStatus]}</p>
+          )}
         </div>
       )}
     </div>

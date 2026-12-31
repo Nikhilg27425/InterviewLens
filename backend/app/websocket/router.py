@@ -14,6 +14,7 @@ from sqlalchemy import select
 from app.core.security import decode_token
 from app.db.base import AsyncSessionLocal
 from app.models.session import InterviewSession
+from app.services.session_rules import trusted_elapsed
 from app.websocket.manager import manager
 from app.models.signal import ProctoringSignal, RISK_MAP, SignalType
 
@@ -98,7 +99,7 @@ async def websocket_endpoint(
                 )
 
             # ── proctoring signal from candidate ──
-            elif msg_type == "signal":
+            elif msg_type == "signal" and user_id == str(sess.candidate_id):
                 sig_type_str = msg.get("signal_type", "")
                 try:
                     sig_type = SignalType(sig_type_str)
@@ -108,13 +109,15 @@ async def websocket_endpoint(
                 risk = RISK_MAP.get(sig_type)
 
                 async with AsyncSessionLocal() as db:
+                    current = await db.get(InterviewSession, session_uuid)
+                    elapsed = trusted_elapsed(current, msg.get("elapsed_seconds"))
                     record = ProctoringSignal(
                         session_id=session_uuid,
                         candidate_id=user_id,
                         signal_type=sig_type,
                         risk_level=risk,
                         detail=json.dumps(msg.get("detail")) if msg.get("detail") else None,
-                        elapsed_seconds=msg.get("elapsed_seconds"),
+                        elapsed_seconds=elapsed,
                     )
                     db.add(record)
                     await db.commit()
@@ -125,11 +128,12 @@ async def websocket_endpoint(
                         "type":            "signal",
                         "signal_type":     sig_type_str,
                         "risk_level":      risk.value,
-                        "elapsed_seconds": msg.get("elapsed_seconds"),
+                        "elapsed_seconds": elapsed,
                         "detail":          msg.get("detail"),
                         "sender":          user_id,
                     },
                     exclude=websocket,
+                    staff_only=True,
                 )
 
             # ── chat message ──

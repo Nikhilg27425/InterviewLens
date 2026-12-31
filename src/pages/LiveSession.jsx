@@ -9,6 +9,9 @@ import { BarChart, Bar, ResponsiveContainer, XAxis } from 'recharts'
 import CodeEditorPane from '../components/CodeEditorPane'
 import NewSessionModal from '../components/NewSessionModal'
 import InviteControls from '../components/InviteControls'
+import FollowUps from '../components/FollowUps'
+import StreamVideo from '../components/StreamVideo'
+import { FINDING_LABELS } from '../components/CodeReplay'
 import { useInterviewSocket } from '../hooks/useInterviewSocket'
 import { useWebRTC } from '../hooks/useWebRTC'
 import { sessionsAPI, signalsAPI } from '../services/api'
@@ -32,11 +35,20 @@ function describeDetail(detail) {
   return Object.entries(d).map(([k, v]) => `${k}: ${v}`).join(', ')
 }
 
+const SIGNAL_TITLES = {
+  no_face:              'No face in view',
+  multiple_faces:       'Someone else in view',
+  phone_detected:       'Possible phone in view',
+  camera_off:           'Camera is off',
+  multiple_monitors:    'Extra monitor connected',
+  screen_share_stopped: 'Screen not shared',
+}
+
 const signalCard = ({ signal_type, risk_level, detail, timestamp }) => ({
   type: RISK_TO_CARD[risk_level] || 'info',
-  title: titleCase(signal_type),
+  title: SIGNAL_TITLES[signal_type] ?? titleCase(signal_type),
   time: (timestamp ? new Date(timestamp) : new Date()).toLocaleTimeString(),
-  desc: describeDetail(detail) || `${titleCase(signal_type)} detected`,
+  desc: describeDetail(detail) || (SIGNAL_TITLES[signal_type] ? 'Check the video.' : `${titleCase(signal_type)} detected`),
 })
 
 function SignalCard({ type, title, time, desc }) {
@@ -126,6 +138,8 @@ function LiveSessionView({ sessionId }) {
   const [activity, setActivity]     = useState(() =>
     Array.from({ length: ACTIVITY_BUCKETS }, (_, i) => ({ t: String(i), v: 0 })))
   const activityCount = useRef(0)
+  const [askAbout, setAskAbout]     = useState(null)   // latest finding not asked about yet
+  const chatInputRef = useRef(null)
 
   const problem = problems[problemIdx]
 
@@ -155,15 +169,11 @@ function LiveSessionView({ sessionId }) {
 
   // ── WebSocket + WebRTC ──
   const { connected, send, subscribe } = useInterviewSocket(sessionId)
-  const { remoteStream, connectionState } = useWebRTC({
+  const { remoteStream, remoteScreen, connectionState } = useWebRTC({
     role: 'interviewer', send, subscribe, connected,
   })
-  const remoteVideoRef = useRef(null)
-  useEffect(() => {
-    if (remoteVideoRef.current && remoteStream) {
-      remoteVideoRef.current.srcObject = remoteStream
-    }
-  }, [remoteStream])
+  const [bigScreen, setBigScreen] = useState(false)
+  useEffect(() => { if (!remoteScreen) setBigScreen(false) }, [remoteScreen])
 
   const addCard = useCallback((card) => {
     setLiveSignals((prev) => [card, ...prev].slice(0, MAX_SIGNALS))
@@ -213,13 +223,20 @@ function LiveSessionView({ sessionId }) {
         })
         return
       }
-      case 'similarity_alert':
+      case 'similarity_alert': {
+        const detail = `${Math.round(msg.overall_score)}% similar to ${msg.source_type === 'past_submission' ? 'an earlier candidate’s code' : msg.matched_source}`
+        addCard({ type: 'alert', title: 'Similar code found', time: new Date().toLocaleTimeString(), desc: `${detail} (${msg.language}).` })
+        setAskAbout({ detail, problemId: msg.problem_id, language: msg.language })
+        return
+      }
+      case 'finding':
         addCard({
-          type: 'alert',
-          title: 'Code Similarity Alert',
+          type: RISK_TO_CARD[msg.risk_level] || 'info',
+          title: FINDING_LABELS[msg.finding] ?? titleCase(msg.finding),
           time: new Date().toLocaleTimeString(),
-          desc: `${Math.round(msg.overall_score)}% similar to reference code (${msg.language}).`,
+          desc: msg.detail,
         })
+        if (msg.problem_id) setAskAbout({ detail: msg.detail, problemId: msg.problem_id, language: msg.language })
         return
       case 'candidate_submitted':
         addCard({ type: 'success', title: 'Candidate submitted', time: new Date().toLocaleTimeString(), desc: 'The candidate submitted their final answers.' })
@@ -420,6 +437,14 @@ function LiveSessionView({ sessionId }) {
         </div>
       </div>
 
+      {bigScreen && remoteScreen && (
+        <div role="dialog" aria-label="Shared screen" className="fixed inset-0 z-50 bg-black/90 flex flex-col p-4" onClick={() => setBigScreen(false)}>
+          <button type="button" autoFocus onKeyDown={(e) => e.key === 'Escape' && setBigScreen(false)}
+            className="self-end text-white text-sm font-semibold px-3 py-1.5 mb-2 border border-white/30 rounded-lg">Close</button>
+          <StreamVideo stream={remoteScreen} className="flex-1 min-h-0 w-full object-contain" />
+        </div>
+      )}
+
       {/* ── Body ── */}
       <div className="flex flex-1 overflow-hidden">
 
@@ -475,13 +500,7 @@ function LiveSessionView({ sessionId }) {
           <div className="relative bg-gray-800">
             {remoteStream ? (
               <>
-                <video
-                  ref={remoteVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="w-full aspect-video object-cover"
-                />
+                <StreamVideo stream={remoteStream} className="w-full aspect-video object-cover" />
                 <div className="absolute top-2 left-2 bg-black/60 text-white text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-1">
                   <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse" />
                   LIVE
@@ -501,6 +520,18 @@ function LiveSessionView({ sessionId }) {
               </div>
             )}
           </div>
+
+          {/* Shared screen */}
+          {!isOver && (
+            remoteScreen ? (
+              <button type="button" onClick={() => setBigScreen(true)} className="block w-full bg-black text-left" title="Enlarge the shared screen">
+                <StreamVideo stream={remoteScreen} className="w-full aspect-video object-contain" />
+                <span className="block text-[11px] font-semibold text-gray-200 bg-gray-800 px-2 py-1">Shared screen · click to enlarge</span>
+              </button>
+            ) : (
+              <p className="text-xs text-gray-500 bg-gray-50 px-3 py-2">Screen not shared</p>
+            )
+          )}
 
           {/* Engagement */}
           <div className="p-3 border-t border-gray-100">
@@ -572,13 +603,24 @@ function LiveSessionView({ sessionId }) {
             <p className="text-xs text-gray-400">Neutral monitoring of interview events.</p>
           </div>
 
-          <div className="p-3 space-y-2 overflow-y-auto flex-shrink-0 max-h-72 border-b border-gray-100">
+          <div className="p-3 space-y-2 overflow-y-auto flex-shrink-0 max-h-52 border-b border-gray-100">
             {liveSignals.length === 0 ? (
               <p className="text-xs text-gray-400 text-center py-4">No events yet.</p>
             ) : (
               liveSignals.map((s, i) => <SignalCard key={i} {...s} />)
             )}
           </div>
+
+          {!isOver && (
+            <FollowUps
+              sessionId={sessionId}
+              problemId={problem.id}
+              language={lang}
+              prompt={askAbout}
+              onAsked={() => setAskAbout(null)}
+              onUse={(text) => { setInputMsg(text); chatInputRef.current?.focus() }}
+            />
+          )}
 
           {/* Chat */}
           <div className="flex-1 flex flex-col overflow-hidden">
@@ -608,6 +650,7 @@ function LiveSessionView({ sessionId }) {
             <div className="p-3 border-t border-gray-100 flex-shrink-0">
               <div className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2">
                 <input
+                  ref={chatInputRef}
                   type="text"
                   placeholder="Message the candidate…"
                   value={inputMsg}

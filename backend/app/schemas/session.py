@@ -1,6 +1,6 @@
 import uuid
-from datetime import datetime
-from pydantic import BaseModel
+from datetime import datetime, timezone
+from pydantic import BaseModel, Field
 from app.models.session import SessionStatus
 
 
@@ -55,6 +55,16 @@ class SessionOut(BaseModel):
     final_score: int | None
     invite_sent_at: datetime | None = None
     invite: InviteStatus | None = None   # set on responses that just (re)sent an invite
+    # Lets the browser correct for a wrong local clock when counting down
+    server_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    model_config = {"from_attributes": True}
+
+
+class SessionPublic(BaseModel):
+    """All that an unauthenticated token lookup may reveal."""
+    id: uuid.UUID
+    status: SessionStatus
 
     model_config = {"from_attributes": True}
 

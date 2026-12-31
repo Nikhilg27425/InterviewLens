@@ -39,6 +39,7 @@ class ConnectionManager:
 
     async def connect(self, websocket: WebSocket, session_id: str, user_id: str, role: str):
         await websocket.accept()
+        websocket.state.role = role
         self._rooms[session_id].append(websocket)
         logger.info(f"WS connected: session={session_id} user={user_id} role={role}")
         await self.broadcast_to_session(
@@ -67,12 +68,14 @@ class ConnectionManager:
         session_id: str,
         message: dict,
         exclude: WebSocket | None = None,
+        staff_only: bool = False,
     ):
+        """staff_only: skip candidates — for anything that reveals what was detected."""
         room = list(self._rooms.get(session_id, []))
         dead = []
         payload = json.dumps(message)
         for ws in room:
-            if ws is exclude:
+            if ws is exclude or (staff_only and ws.state.role == "candidate"):
                 continue
             try:
                 await ws.send_text(payload)

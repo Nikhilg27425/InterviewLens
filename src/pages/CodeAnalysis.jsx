@@ -112,7 +112,7 @@ function SessionAnalysis({ sessionId }) {
   }
 
   const score = report ? report.overall_score : 0
-  const scoreColor = score >= 70 ? 'text-red-500' : score >= 40 ? 'text-amber-500' : 'text-emerald-600'
+  const scoreColor = report?.is_flagged ? 'text-red-500' : score >= 40 ? 'text-amber-500' : 'text-emerald-600'
 
   return (
     <div className="p-6 space-y-5">
@@ -139,7 +139,7 @@ function SessionAnalysis({ sessionId }) {
       {!report ? (
         <div className="bg-white rounded-2xl border border-gray-100 p-10 text-center text-gray-400">
           <ShieldAlert size={40} className="mx-auto mb-3 opacity-40" />
-          <p className="text-sm">No similarity reports for this session yet. They are generated from the candidate’s code snapshots every 30 seconds.</p>
+          <p className="text-sm">No matches found. Code is compared with your earlier candidates’ submissions and the known solutions saved for each problem.</p>
         </div>
       ) : (
         <div className="grid lg:grid-cols-3 gap-5">
@@ -150,12 +150,12 @@ function SessionAnalysis({ sessionId }) {
               <div className="text-center mb-6">
                 <p className={`text-5xl font-extrabold ${scoreColor}`}>{score.toFixed(1)}%</p>
                 <p className={`text-xs font-bold tracking-widest uppercase mt-1 ${scoreColor}`}>
-                  {report.is_flagged ? 'High risk signal' : score >= 40 ? 'Moderate similarity' : 'Low similarity'}
+                  {report.is_flagged ? 'High risk signal' : score >= 40 ? 'Some similarity' : 'Low similarity'}
                 </p>
               </div>
               <div className="space-y-4">
                 {[
-                  { label: 'Structural Similarity', desc: 'AST shape with identifiers normalised (Python) or token flow', value: report.structural_score },
+                  { label: 'Structural Similarity', desc: 'Code shape, ignoring variable names', value: report.structural_score },
                   { label: 'Token Similarity', desc: 'Sequence of language tokens', value: report.token_score },
                   { label: 'Literal Similarity', desc: 'Character-level text match', value: report.literal_score },
                 ].map(({ label, desc, value }) => (
@@ -175,8 +175,11 @@ function SessionAnalysis({ sessionId }) {
               </div>
               <div className="flex items-center justify-between text-sm mt-5 pt-4 border-t border-gray-100">
                 <span className="text-gray-400 font-medium">Compared against</span>
-                <span className="font-semibold text-gray-700">{report.matched_source || '—'}</span>
+                <span className="font-semibold text-gray-700 text-right">{report.source_type === 'past_submission' && 'Earlier candidate: '}{report.matched_source || '—'}</span>
               </div>
+              {!report.is_flagged && score >= 70 && (
+                <p className="text-xs text-gray-500 mt-3">Not flagged: short or common solutions often look alike.</p>
+              )}
             </div>
 
             {/* Report list */}

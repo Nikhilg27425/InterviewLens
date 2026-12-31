@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, Plus, Trash2, Eye, EyeOff, Loader, Save, Play, CheckCircle, XCircle, AlertTriangle,
 } from 'lucide-react'
-import { problemsAPI, apiErrorMessage } from '../services/api'
+import ReferenceSolutions from '../components/ReferenceSolutions'
+import { problemsAPI, referencesAPI, apiErrorMessage } from '../services/api'
 import { LANGUAGES, runAllTestCases } from '../services/judge0'
 
 // stdin-reading scaffolds so candidates only write the solution
@@ -138,6 +139,8 @@ export default function ProblemEditor() {
   const [refCode, setRefCode] = useState('')
   const [checking, setChecking] = useState(false)
   const [checkResults, setCheckResults] = useState(null)
+  const [savedRefs, setSavedRefs] = useState(0)   // bumped to refresh the saved list
+  const [refSaved, setRefSaved] = useState(false)
 
   useEffect(() => {
     if (isNew) return
@@ -188,6 +191,16 @@ export default function ProblemEditor() {
       setCheckResults([{ passed: false, statusLabel: 'Error', error: err.message }])
     } finally {
       setChecking(false)
+    }
+  }
+
+  const saveReference = async () => {
+    try {
+      await referencesAPI.add(id, { language: refLang, code: refCode })
+      setSavedRefs((n) => n + 1)
+      setRefSaved(true)
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not save the reference solution.'))
     }
   }
 
@@ -350,10 +363,10 @@ export default function ProblemEditor() {
       <section className={`${card} space-y-3`}>
         <div>
           <h2 className="font-semibold text-gray-900">Validate with a reference solution</h2>
-          <p className="text-xs text-gray-400">Run a known-good solution against every test case (hidden included) before using this problem. Not saved.</p>
+          <p className="text-xs text-gray-400">Run a known-good solution against every test case (hidden included) before using this problem{isNew ? '' : ', then save it to compare candidates’ code with it'}.</p>
         </div>
         <div className="flex gap-2 items-center">
-          <select value={refLang} onChange={(e) => setRefLang(e.target.value)} className={`${input} w-40`}>
+          <select value={refLang} onChange={(e) => { setRefLang(e.target.value); setCheckResults(null); setRefSaved(false) }} className={`${input} w-40`}>
             {LANGUAGES.map((l) => <option key={l}>{l}</option>)}
           </select>
           <button type="button" onClick={runCheck} disabled={checking || !refCode.trim()}
@@ -365,8 +378,14 @@ export default function ProblemEditor() {
               {passedCount}/{checkResults.length} passed
             </span>
           )}
+          {!isNew && checkResults?.length > 0 && passedCount === checkResults.length && (
+            <button type="button" onClick={saveReference} disabled={refSaved}
+              className="flex items-center gap-1.5 border border-gray-200 rounded-lg px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:text-emerald-600">
+              {refSaved ? <><CheckCircle size={13} /> Saved</> : <><Save size={13} /> Save as reference</>}
+            </button>
+          )}
         </div>
-        <textarea value={refCode} onChange={(e) => setRefCode(e.target.value)} rows={10} spellCheck={false}
+        <textarea value={refCode} onChange={(e) => { setRefCode(e.target.value); setCheckResults(null); setRefSaved(false) }} rows={10} spellCheck={false}
           placeholder={`Paste a ${refLang} solution that reads stdin and prints the answer…`}
           className="w-full font-mono text-xs bg-gray-900 text-gray-100 rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
         {checkResults && (
@@ -386,6 +405,16 @@ export default function ProblemEditor() {
           </div>
         )}
       </section>
+
+      {!isNew && (
+        <section className={`${card} space-y-3`}>
+          <div>
+            <h2 className="font-semibold text-gray-900">Known solutions</h2>
+            <p className="text-xs text-gray-400">Candidates’ code is compared with these. Candidates never see them.</p>
+          </div>
+          <ReferenceSolutions problemId={id} refreshKey={savedRefs} />
+        </section>
+      )}
     </form>
   )
 }

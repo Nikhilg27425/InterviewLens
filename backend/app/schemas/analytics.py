@@ -24,7 +24,7 @@ class BehavioralTimeline(BaseModel):
     engagement: list[EngagementPoint]
     signals: list[dict]
     risk_score: float          # 0-100 composite
-    focus_score: float         # 0-100
+    focus_score: float | None  # 0-100, None with fewer than 2 snapshots
 
 
 class SimilarityReportOut(BaseModel):

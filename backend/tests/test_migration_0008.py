@@ -23,7 +23,7 @@ def _make_test_url(db: str) -> str:
 def _make_alembic_cfg(db: str) -> Config:
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", _make_test_url(db))
+    cfg.attributes["database_url"] = _make_test_url(db)
     return cfg
 
 
@@ -53,7 +53,7 @@ def setup_and_teardown():
     asyncio.run(_admin_exec(f"CREATE DATABASE {TEST_DB}"))
     os.environ["DATABASE_URL"] = _make_test_url(TEST_DB)
     cfg = _make_alembic_cfg(TEST_DB)
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0008")
     yield cfg
     asyncio.run(_admin_exec(f"DROP DATABASE IF EXISTS {TEST_DB}"))
     if _orig is not None:
@@ -63,11 +63,11 @@ def setup_and_teardown():
 
 
 def test_single_head(setup_and_teardown):
-    """1. alembic heads shows single head 0008."""
+    """1. alembic heads shows single head."""
     from alembic.script import ScriptDirectory
     sd = ScriptDirectory.from_config(setup_and_teardown)
     heads = sd.get_heads()
-    assert heads == ["0008"], f"Expected ['0008'], got {heads}"
+    assert heads == ["0010"], f"Expected ['0010'], got {heads}"
 
 
 def test_alembic_version(setup_and_teardown):
@@ -155,10 +155,10 @@ def test_backfill_tiers_are_free(setup_and_teardown):
 
 
 def test_downgrade_and_upgrade_roundtrip(setup_and_teardown):
-    """7. Downgrade -1 then upgrade head round-trips cleanly."""
+    """7. Downgrade -1 then upgrade round-trips cleanly."""
     cfg = _make_alembic_cfg(TEST_DB)
     command.downgrade(cfg, "-1")
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0008")
 
 
 def test_downgrade_removes_all_objects(setup_and_teardown):
@@ -194,4 +194,4 @@ def test_downgrade_removes_all_objects(setup_and_teardown):
     assert enums == [], f"Enum types should be dropped; found: {enums}"
 
     # Re-upgrade so other tests and stages work
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0008")

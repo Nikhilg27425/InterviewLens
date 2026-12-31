@@ -1,5 +1,5 @@
 /**
- * useWebRTC — one-way camera stream from candidate to interviewer, signaled
+ * useWebRTC — one-way camera and screen streams from candidate to interviewer, signaled
  * over the interview WebSocket.
  *
  * Negotiation:
@@ -13,10 +13,10 @@
  * Usage:
  *   // Candidate (sender):
  *   const { localStream, startVideo, stopVideo, connectionState } =
- *     useWebRTC({ role: 'candidate', send, subscribe, connected })
+ *     useWebRTC({ role: 'candidate', send, subscribe, connected, screenStream })
  *
  *   // Interviewer (receiver):
- *   const { remoteStream, connectionState } =
+ *   const { remoteStream, remoteScreen, connectionState } =
  *     useWebRTC({ role: 'interviewer', send, subscribe, connected })
  */
 import { useState, useEffect, useRef, useCallback } from 'react'
@@ -30,9 +30,10 @@ const ICE_SERVERS = {
 
 const OFFER_DEBOUNCE_MS = 300
 
-export function useWebRTC({ role, send, subscribe, connected }) {
+export function useWebRTC({ role, send, subscribe, connected, screenStream = null }) {
   const [localStream, setLocalStream]         = useState(null)
   const [remoteStream, setRemoteStream]       = useState(null)
+  const [remoteScreen, setRemoteScreen]       = useState(null)
   const [connectionState, setConnectionState] = useState('new')
 
   const pcRef          = useRef(null)
@@ -40,6 +41,9 @@ export function useWebRTC({ role, send, subscribe, connected }) {
   const pendingIceRef  = useRef([])
   const localStreamRef = useRef(null)
   const offerTimerRef  = useRef(null)
+  const screenRef      = useRef(null)
+  screenRef.current = screenStream
+  const screenIdRef    = useRef(null)   // which incoming stream is the screen, per the offer
 
   const closePeer = useCallback(() => {
     if (pcRef.current) {
@@ -65,7 +69,9 @@ export function useWebRTC({ role, send, subscribe, connected }) {
       }
     }
     pc.ontrack = (event) => {
-      setRemoteStream(event.streams[0] || new MediaStream([event.track]))
+      const stream = event.streams[0] || new MediaStream([event.track])
+      if (screenIdRef.current && stream.id === screenIdRef.current) setRemoteScreen(stream)
+      else setRemoteStream(stream)
     }
     setConnectionState('connecting')
     return pc
@@ -83,15 +89,18 @@ export function useWebRTC({ role, send, subscribe, connected }) {
   const makeOffer = useCallback(() => {
     clearTimeout(offerTimerRef.current)
     offerTimerRef.current = setTimeout(async () => {
-      const stream = localStreamRef.current
-      if (!stream) return
+      const streams = [localStreamRef.current, screenRef.current].filter(Boolean)
+      if (!streams.length) return
       const offerId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const pc = createPeer(offerId)
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream))
+      streams.forEach((stream) => stream.getTracks().forEach((track) => pc.addTrack(track, stream)))
       try {
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
-        send({ type: 'webrtc_offer', offer_id: offerId, offer: pc.localDescription.toJSON() })
+        send({
+          type: 'webrtc_offer', offer_id: offerId, offer: pc.localDescription.toJSON(),
+          screen_stream_id: screenRef.current?.id ?? null,
+        })
       } catch (err) {
         console.error('[webrtc] failed to create offer', err)
       }
@@ -119,10 +128,10 @@ export function useWebRTC({ role, send, subscribe, connected }) {
     setConnectionState('closed')
   }, [closePeer])
 
-  // Candidate offers once both the socket and the camera are ready
+  // Candidate offers once the socket is ready, and again when the camera or screen changes
   useEffect(() => {
-    if (role === 'candidate' && connected && localStream) makeOffer()
-  }, [role, connected, localStream, makeOffer])
+    if (role === 'candidate' && connected && (localStream || screenStream)) makeOffer()
+  }, [role, connected, localStream, screenStream, makeOffer])
 
   // Interviewer asks any already-present candidate for a fresh offer
   useEffect(() => {
@@ -150,6 +159,8 @@ export function useWebRTC({ role, send, subscribe, connected }) {
         } else {
           if (msg.type === 'webrtc_offer') {
             const pc = createPeer(msg.offer_id)
+            screenIdRef.current = msg.screen_stream_id ?? null
+            if (!msg.screen_stream_id) setRemoteScreen(null)
             await pc.setRemoteDescription(new RTCSessionDescription(msg.offer))
             await flushPendingIce(pc)
             const answer = await pc.createAnswer()
@@ -158,6 +169,7 @@ export function useWebRTC({ role, send, subscribe, connected }) {
           } else if (msg.type === 'user_left' && msg.role === 'candidate') {
             closePeer()
             setRemoteStream(null)
+            setRemoteScreen(null)
             setConnectionState('disconnected')
           }
         }
@@ -184,5 +196,5 @@ export function useWebRTC({ role, send, subscribe, connected }) {
     closePeer()
   }, [closePeer])
 
-  return { localStream, remoteStream, connectionState, startVideo, stopVideo }
+  return { localStream, remoteStream, remoteScreen, connectionState, startVideo, stopVideo }
 }

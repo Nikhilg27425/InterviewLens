@@ -55,6 +55,10 @@ services:
       - key: EMAIL_FROM
         sync: false
 
+      # ── Claude API: AI comparison answers and follow-up questions (optional) ──
+      - key: ANTHROPIC_API_KEY
+        sync: false
+
       # ── Razorpay payment integration ──
       - key: RAZORPAY_KEY_ID
         sync: false

@@ -114,6 +114,15 @@ export const problemsAPI = {
   delete:      (id)  => api.delete(`/api/problems/${id}`),
 }
 
+/** Known answers that candidates' code is compared with (interviewers only) */
+export const referencesAPI = {
+  list:     (problemId)           => api.get(`/api/problems/${problemId}/references`),
+  add:      (problemId, data)     => api.post(`/api/problems/${problemId}/references`, data),
+  generate: (problemId, language) =>
+    api.post(`/api/problems/${problemId}/references/generate`, { language }, { timeout: 150000 }),
+  remove:   (problemId, id)       => api.delete(`/api/problems/${problemId}/references/${id}`),
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Sessions
 // ─────────────────────────────────────────────────────────────────────────────
@@ -170,6 +179,24 @@ export const analyticsAPI = {
     api.post(`/api/analytics/session/${sessionId}/similarity/run`, null, {
       params: { problem_id: problemId, language, source_code: sourceCode },
     }),
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Edit log (recording and replay of the coding process)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const editLogAPI = {
+  record: (sessionId, batch) => api.post(`/api/edit-log/session/${sessionId}`, batch),
+  replay: (sessionId)        => api.get(`/api/edit-log/session/${sessionId}/replay`),
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Follow-up questions about the candidate's code
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const followUpsAPI = {
+  suggest: (sessionId, problemId, language) =>
+    api.post(`/api/follow-ups/session/${sessionId}`, { problem_id: problemId, language }, { timeout: 45000 }),
 }
 
 export default api

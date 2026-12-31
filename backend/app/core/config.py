@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = "InterviewLens <no-reply@interviewlens.local>"
     EMAIL_OUTBOX_DIR: str = "outbox"
 
+    # Claude API (optional). Without a key, AI answers are unavailable and follow-up
+    # questions come from built-in templates.
+    ANTHROPIC_API_KEY: str = ""
+    AI_MODEL: str = "claude-opus-5-6"
+
     # Directory holding the built frontend (served by FastAPI in production)
     STATIC_DIR: str = "static"
 

@@ -5,10 +5,12 @@ from app.models.submission import Submission
 from app.models.signal import ProctoringSignal
 from app.models.snapshot import CodeSnapshot
 from app.models.similarity import SimilarityReport
+from app.models.editlog import EditBatch
+from app.models.reference import ReferenceSolution
 from app.models.subscription import Subscription, PaymentRecord, WebhookEvent
 
 __all__ = [
     "User", "Problem", "TestCase", "InterviewSession",
-    "Submission", "ProctoringSignal", "CodeSnapshot", "SimilarityReport",
+    "Submission", "ProctoringSignal", "CodeSnapshot", "SimilarityReport", "EditBatch", "ReferenceSolution",
     "Subscription", "PaymentRecord", "WebhookEvent",
 ]

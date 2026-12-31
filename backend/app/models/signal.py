@@ -26,6 +26,12 @@ class SignalType(str, enum.Enum):
     # Camera (client sends when face detection result changes)
     multiple_faces  = "multiple_faces"
     no_face         = "no_face"
+    phone_detected  = "phone_detected"
+    camera_off      = "camera_off"
+
+    # Screen
+    multiple_monitors    = "multiple_monitors"
+    screen_share_stopped = "screen_share_stopped"
 
     # Code
     code_similarity = "code_similarity"
@@ -57,12 +63,31 @@ RISK_MAP: dict[SignalType, RiskLevel] = {
     SignalType.devtools_open:   RiskLevel.high,
     SignalType.multiple_faces:  RiskLevel.high,
     SignalType.no_face:         RiskLevel.medium,
+    # Object detection makes mistakes, so one sighting stays below "high"
+    SignalType.phone_detected:  RiskLevel.medium,
+    SignalType.camera_off:      RiskLevel.medium,
+    SignalType.multiple_monitors:    RiskLevel.low,
+    SignalType.screen_share_stopped: RiskLevel.medium,
     SignalType.code_similarity: RiskLevel.high,
     SignalType.rapid_code_gain: RiskLevel.medium,
     SignalType.session_start:   RiskLevel.info,
     SignalType.session_end:     RiskLevel.info,
     SignalType.problem_switch:  RiskLevel.info,
 }
+
+
+# Signal types added after the first release. The column is a native enum on databases
+# built by create_all and a plain string on ones built only by migrations.
+ADD_SIGNAL_TYPES_SQL = """
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'signaltype') THEN
+        ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'phone_detected';
+        ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'camera_off';
+        ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'multiple_monitors';
+        ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'screen_share_stopped';
+    END IF;
+END $$
+"""
 
 
 class ProctoringSignal(Base):

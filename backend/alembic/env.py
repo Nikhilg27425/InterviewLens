@@ -21,9 +21,16 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def _database_url() -> str:
+    # Never fall back to alembic.ini: it holds a localhost placeholder that would
+    # cause connection refused on Render. Tests pass their disposable database via
+    # config.attributes, because `settings` is a singleton that may already point
+    # at the developer's real database.
+    return config.attributes.get("database_url") or settings.DATABASE_URL
+
+
 def run_migrations_offline() -> None:
-    # ALWAYS use settings.DATABASE_URL — do not read from alembic.ini placeholder.
-    url = settings.DATABASE_URL
+    url = _database_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -41,9 +48,7 @@ def do_run_migrations(connection):
 
 
 async def run_async_migrations() -> None:
-    # ALWAYS use settings.DATABASE_URL — do not fall back to alembic.ini which
-    # contains a localhost placeholder and would cause connection refused on Render.
-    url = settings.DATABASE_URL
+    url = _database_url()
     engine = create_async_engine(url, poolclass=pool.NullPool)
     async with engine.begin() as conn:
         await conn.run_sync(do_run_migrations)

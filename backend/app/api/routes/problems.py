@@ -12,6 +12,7 @@ from app.models.session import InterviewSession, SessionStatus
 from app.models.user import User, UserRole
 from app.schemas.problem import ProblemCreate, ProblemOut, ProblemSummary
 from app.api.deps import get_current_user, require_interviewer
+from app.services.session_rules import problem_ids
 
 router = APIRouter(prefix="/problems", tags=["problems"])
 
@@ -40,6 +41,32 @@ def _for_viewer(problem: Problem, user: User) -> ProblemOut:
     return out
 
 
+async def _visible_ids(db: AsyncSession, user: User) -> set[uuid.UUID] | None:
+    """Problems this user may read; None means all. Candidates only get the ones in
+    their live interview, so they can't browse the bank or read ahead of the clock."""
+    if user.role != UserRole.candidate:
+        return None
+    sessions = (await db.execute(
+        select(InterviewSession).where(
+            InterviewSession.candidate_id == user.id,
+            InterviewSession.status == SessionStatus.active,
+        )
+    )).scalars().all()
+    ids: set[uuid.UUID] = set()
+    for session in sessions:
+        assigned = problem_ids(session)
+        if assigned is None:
+            return None
+        ids |= assigned
+    return ids
+
+
+async def _ensure_visible(db: AsyncSession, problem: Problem, user: User) -> None:
+    visible = await _visible_ids(db, user)
+    if visible is not None and problem.id not in visible:
+        raise HTTPException(403, "This problem isn't part of an interview in progress")
+
+
 async def _load(db: AsyncSession, **where) -> Problem | None:
     q = select(Problem).options(selectinload(Problem.test_cases))
     for k, v in where.items():
@@ -64,7 +91,7 @@ def _set_test_cases(problem: Problem, body: ProblemCreate):
 @router.get("", response_model=list[ProblemSummary])
 async def list_problems(
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     counts = (
         select(
@@ -75,11 +102,15 @@ async def list_problems(
         .group_by(TestCase.problem_id)
         .subquery()
     )
-    rows = (await db.execute(
+    query = (
         select(Problem, counts.c.total, counts.c.hidden)
         .outerjoin(counts, counts.c.problem_id == Problem.id)
         .order_by(Problem.order_index, Problem.title)
-    )).all()
+    )
+    visible = await _visible_ids(db, current_user)
+    if visible is not None:
+        query = query.where(Problem.id.in_(visible))
+    rows = (await db.execute(query)).all()
     result = []
     for problem, total, hidden in rows:
         s = ProblemSummary.model_validate(problem)
@@ -98,6 +129,7 @@ async def get_problem_by_slug(
     problem = await _load(db, slug=slug)
     if not problem:
         raise HTTPException(404, "Problem not found")
+    await _ensure_visible(db, problem, current_user)
     return _for_viewer(problem, current_user)
 
 
@@ -110,6 +142,7 @@ async def get_problem(
     problem = await _load(db, id=problem_id)
     if not problem:
         raise HTTPException(404, "Problem not found")
+    await _ensure_visible(db, problem, current_user)
     return _for_viewer(problem, current_user)
 
 

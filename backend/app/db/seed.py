@@ -5,6 +5,7 @@ Run once after migration: python -m app.db.seed
 import asyncio
 import json
 from app.db.base import AsyncSessionLocal, engine, Base
+from app.db.starter_code import STARTER_CODE
 from app.models.problem import Problem, TestCase, Difficulty
 
 PROBLEMS = [
@@ -29,10 +30,7 @@ PROBLEMS = [
             {"input": "nums = [2,7,11,15], target = 9", "output": "[0,1]", "explanation": "nums[0] + nums[1] == 9"},
             {"input": "nums = [3,2,4], target = 6", "output": "[1,2]"},
         ]),
-        "starter_code": json.dumps({
-            "JavaScript": "const readline = require('readline');\nconst rl = readline.createInterface({ input: process.stdin });\nconst lines = [];\nrl.on('line', l => lines.push(l.trim()));\nrl.on('close', () => {\n  const nums = lines[0].split(' ').map(Number);\n  const target = Number(lines[1]);\n\n  function twoSum(nums, target) {\n    const map = new Map();\n    for (let i = 0; i < nums.length; i++) {\n      const comp = target - nums[i];\n      if (map.has(comp)) return [map.get(comp), i];\n      map.set(nums[i], i);\n    }\n    return [];\n  }\n\n  console.log(twoSum(nums, target).join(' '));\n});",
-            "Python": "import sys\n\ndef two_sum(nums, target):\n    seen = {}\n    for i, n in enumerate(nums):\n        comp = target - n\n        if comp in seen:\n            return [seen[comp], i]\n        seen[n] = i\n    return []\n\nlines = sys.stdin.read().split('\\n')\nnums = list(map(int, lines[0].split()))\ntarget = int(lines[1])\nresult = two_sum(nums, target)\nprint(' '.join(map(str, result)))",
-        }),
+        "starter_code": json.dumps(STARTER_CODE["two-sum"]),
         "custom_test_default": "2 7 11 15\n9",
         "test_cases": [
             {"label": "nums=[2,7,11,15], target=9", "stdin": "2 7 11 15\n9",  "expected": "0 1"},
@@ -60,10 +58,7 @@ PROBLEMS = [
             {"input": 's = "()[]{}"', "output": "true"},
             {"input": 's = "(]"', "output": "false"},
         ]),
-        "starter_code": json.dumps({
-            "JavaScript": "const readline = require('readline');\nconst rl = readline.createInterface({ input: process.stdin });\nrl.on('line', s => {\n  function isValid(s) {\n    const stack = [];\n    const map = { ')': '(', '}': '{', ']': '[' };\n    for (const c of s) {\n      if ('({['.includes(c)) stack.push(c);\n      else if (stack.pop() !== map[c]) return false;\n    }\n    return stack.length === 0;\n  }\n  console.log(isValid(s.trim()).toString());\n  rl.close();\n});",
-            "Python": "import sys\ns = sys.stdin.readline().strip()\n\ndef is_valid(s):\n    stack = []\n    mapping = {')': '(', '}': '{', ']': '['}\n    for c in s:\n        if c in '({[':\n            stack.append(c)\n        elif not stack or stack.pop() != mapping[c]:\n            return False\n    return len(stack) == 0\n\nprint(str(is_valid(s)).lower())",
-        }),
+        "starter_code": json.dumps(STARTER_CODE["valid-parentheses"]),
         "custom_test_default": "()[]{}",
         "test_cases": [
             {"label": '"()"',     "stdin": "()",     "expected": "true"},
@@ -91,18 +86,16 @@ PROBLEMS = [
         "examples": json.dumps([
             {
                 "input": "LRUCache(2) → put(1,1) → put(2,2) → get(1) → put(3,3) → get(2)",
-                "output": "null null null 1 null -1",
+                "output": "null null 1 null -1",
             }
         ]),
-        "starter_code": json.dumps({
-            "Python": "import sys\nfrom collections import OrderedDict\n\nlines = sys.stdin.read().strip().split('\\n')\ncapacity = int(lines[0])\n\nclass LRUCache:\n    def __init__(self, cap):\n        self.cap = cap\n        self.cache = OrderedDict()\n    def get(self, key):\n        if key not in self.cache:\n            return -1\n        self.cache.move_to_end(key)\n        return self.cache[key]\n    def put(self, key, value):\n        if key in self.cache:\n            self.cache.move_to_end(key)\n        self.cache[key] = value\n        if len(self.cache) > self.cap:\n            self.cache.popitem(last=False)\n\ncache = LRUCache(capacity)\nout = []\nfor line in lines[1:]:\n    parts = line.split()\n    if parts[0] == 'get':\n        out.append(str(cache.get(int(parts[1]))))\n    else:\n        cache.put(int(parts[1]), int(parts[2]))\n        out.append('null')\nprint(' '.join(out))",
-        }),
+        "starter_code": json.dumps(STARTER_CODE["lru-cache"]),
         "custom_test_default": "2\nput 1 1\nput 2 2\nget 1\nput 3 3\nget 2",
         "test_cases": [
             {
                 "label": "cap=2, standard sequence",
                 "stdin": "2\nput 1 1\nput 2 2\nget 1\nput 3 3\nget 2\nput 4 4\nget 1\nget 3\nget 4",
-                "expected": "null null null 1 null -1 null -1 3 4",
+                "expected": "null null 1 null -1 null -1 3 4",
             },
             {
                 "label": "cap=1, overwrite",

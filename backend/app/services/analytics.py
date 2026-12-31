@@ -1,94 +1,279 @@
 """
-Behavioral analytics service.
+Behavioral analytics — the single source of truth for session scores.
 
-Computes engagement and risk scores from:
-  - Code snapshots (keystroke rate, character delta over time)
-  - Proctoring signals (weighted by risk level)
-  - Submission outcomes (ratio of passed test cases)
+Every endpoint that reports a risk or integrity number goes through this module,
+so an interviewer never sees two different scores for the same session.
 
-All scores are 0–100 floats.
+  - Risk: proctoring signals and edit-log findings, merged into incidents and capped per category
+  - Integrity: 100 minus risk and any flagged similarity; None when too little
+    monitoring data arrived to vouch for the session
+  - Engagement / focus: typing rate from code snapshots
+
+Scores are 0–100 floats and are prompts for human review, never a verdict.
 """
 from dataclasses import dataclass
-from typing import Sequence
+from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.session import InterviewSession
+from app.models.signal import ProctoringSignal
+from app.models.similarity import SimilarityReport
+from app.models.snapshot import CodeSnapshot
+from app.models.submission import Submission
+from app.services.editlog import Finding, analyse_session
+from app.services.session_rules import deadline
 
 RISK_WEIGHTS = {
-    "critical": 25,
-    "high":     15,
+    "critical": 40,
+    "high":     25,
     "medium":    8,
-    "low":       3,
+    "low":       2,
     "info":      0,
 }
+
+# One action often fires several events (switching tabs = tab_switch + window_blur).
+# Events in the same category within this window count as a single incident.
+INCIDENT_WINDOW_SECONDS = 5
+
+# signal_type -> category
+CATEGORIES = {
+    "tab_switch": "focus", "window_blur": "focus", "fullscreen_exit": "focus",
+    "clipboard_paste": "paste", "large_paste": "paste", "rapid_code_gain": "paste",
+    "clipboard_copy": "minor", "right_click": "minor",
+    "devtools_open": "devtools",
+    "multiple_faces": "camera", "no_face": "camera", "phone_detected": "camera", "camera_off": "camera",
+    "multiple_monitors": "screen", "screen_share_stopped": "screen",
+    "code_similarity": "similarity",
+    # Findings from the edit log (services/editlog.py)
+    "external_paste": "paste", "bulk_insert": "paste", "rapid_typing": "paste",
+    "linear_typing": "process", "absence_then_solution": "process",
+    "submission_mismatch": "tampering", "unexpected_text": "tampering",
+    "monitoring_gap": "monitoring",
+}
+# The edit log sees these too and can tell the candidate's own code from outside text
+SUPERSEDED_BY_EDIT_LOG = {"clipboard_paste", "large_paste", "rapid_code_gain"}
+# The most each category can add, so weak evidence repeated many times
+# can't outweigh strong evidence.
+CATEGORY_CAPS = {
+    "minor": 5, "devtools": 25, "focus": 40, "camera": 40, "screen": 25, "similarity": 40, "paste": 75,
+    "process": 35, "tampering": 40, "monitoring": 20,
+}
+
+SIMILARITY_WEIGHT = 0.4
+
+# The browser saves a snapshot every 30s. Fewer than half of the expected ones
+# means monitoring was blocked, broken or barely started.
+SNAPSHOT_INTERVAL_SECONDS = 30
+MIN_EXPECTED_SNAPSHOTS = 2
+MIN_COVERAGE = 0.5
+
+
+@dataclass
+class RiskResult:
+    score:         float
+    level:         str     # low | medium | high | critical
+    incidents:     int     # signals left after merging duplicates
+    high_severity: int     # incidents rated high or critical
 
 
 @dataclass
 class AnalyticsScore:
     engagement_score: float | None   # None when no snapshot data available
     focus_score:      float | None   # None when fewer than 2 snapshots
-    risk_score:       float          # 0-100: weighted sum of proctoring signals
-    integrity_score:  float          # 0-100: inverse of (risk + similarity)
+    risk_score:       float
+    integrity_score:  float | None   # None when monitoring data is insufficient
+    data_quality:     str            # "ok" | "insufficient"
+    coverage:         float          # 0-1: share of expected snapshots received
     summary:          str
 
 
-def compute_scores(
-    snapshots: list[dict],   # [{elapsed_seconds, keystroke_rate, char_count}]
-    signals:   list[dict],   # [{risk_level, signal_type}]
-    similarity_scores: list[float],   # overall_score values 0-100
-) -> AnalyticsScore:
+def compute_risk(signals: list[dict]) -> RiskResult:
+    """signals: [{signal_type, risk_level, elapsed_seconds?}]"""
+    by_category: dict[str, list[tuple[int | None, int]]] = {}
+    for s in signals:
+        weight = RISK_WEIGHTS.get(s.get("risk_level", "info"), 0)
+        category = CATEGORIES.get(s.get("signal_type"))
+        if weight and category:
+            by_category.setdefault(category, []).append((s.get("elapsed_seconds"), weight))
 
-    # ── Engagement score ──────────────────────────────────────────────────────
-    # Average keystroke rate, normalised. > 10 KPM = fully engaged.
-    if snapshots:
-        avg_kpm = sum(s.get("keystroke_rate") or 0 for s in snapshots) / len(snapshots)
-        engagement = min(100.0, avg_kpm * 6)   # 16.7 KPM → 100
-    else:
-        engagement = None   # no snapshots — don't fabricate a score
+    total, incidents, high_severity = 0, 0, 0
+    for category, events in by_category.items():
+        # Without a time we can't tell what belongs together: keep those separate
+        weights = [w for t, w in events if t is None]
+        start = None
+        for t, w in sorted((e for e in events if e[0] is not None), key=lambda e: e[0]):
+            if start is not None and t - start <= INCIDENT_WINDOW_SECONDS:
+                weights[-1] = max(weights[-1], w)
+            else:
+                weights.append(w)
+                start = t
+        incidents += len(weights)
+        high_severity += sum(1 for w in weights if w >= RISK_WEIGHTS["high"])
+        total += min(CATEGORY_CAPS[category], sum(weights))
 
-    # ── Focus score ───────────────────────────────────────────────────────────
-    # Penalise gaps in coding (long stretches with zero keystroke rate)
-    if len(snapshots) >= 2:
-        zero_windows = sum(
-            1 for s in snapshots if (s.get("keystroke_rate") or 0) < 0.5
-        )
-        focus = max(0.0, 100.0 - (zero_windows / len(snapshots)) * 100)
-    else:
-        focus = None   # too few snapshots — don't fabricate a score
-
-    # ── Risk score ────────────────────────────────────────────────────────────
-    risk_raw = sum(RISK_WEIGHTS.get(s.get("risk_level", "info"), 0) for s in signals)
-    risk = min(100.0, float(risk_raw))
-
-    # ── Integrity score ───────────────────────────────────────────────────────
-    # Combines risk signals and similarity analysis
-    max_sim = max(similarity_scores) if similarity_scores else 0.0
-    integrity = max(0.0, 100.0 - risk * 0.6 - max_sim * 0.4)
-
-    # ── Summary text ──────────────────────────────────────────────────────────
-    risk_level = (
-        "critical" if risk >= 60 else
-        "high"     if risk >= 40 else
-        "medium"   if risk >= 20 else
+    score = float(min(100, total))
+    level = (
+        "critical" if score >= 60 else
+        "high"     if score >= 40 else
+        "medium"   if score >= 20 else
         "low"
     )
-    if engagement is None:
-        eng_label = 'no data'
-    elif engagement >= 70:
-        eng_label = 'high'
-    elif engagement >= 40:
-        eng_label = 'moderate'
-    else:
-        eng_label = 'low'
+    return RiskResult(score, level, incidents, high_severity)
 
+
+def snapshot_coverage(snapshot_count: int, monitored_seconds: float) -> float:
+    """Share of the snapshots we should have received that actually arrived."""
+    expected = int(monitored_seconds // SNAPSHOT_INTERVAL_SECONDS)
+    if expected < MIN_EXPECTED_SNAPSHOTS:
+        return 0.0
+    return min(1.0, snapshot_count / expected)
+
+
+def compute_scores(
+    snapshots: list[dict],            # [{elapsed_seconds, keystroke_rate, char_count}]
+    signals:   list[dict],            # [{risk_level, signal_type, elapsed_seconds}]
+    similarity_scores: list[float],   # overall_score (0-100) of FLAGGED reports only
+    coverage:  float = 1.0,
+) -> AnalyticsScore:
+
+    # ── Engagement: average typing rate, 16.7 edits/min → 100 ─────────────────
+    engagement = None
+    if snapshots:
+        avg_kpm = sum(s.get("keystroke_rate") or 0 for s in snapshots) / len(snapshots)
+        engagement = round(min(100.0, avg_kpm * 6), 1)
+
+    # ── Focus: share of snapshots with any typing ─────────────────────────────
+    focus = None
+    if len(snapshots) >= 2:
+        idle = sum(1 for s in snapshots if (s.get("keystroke_rate") or 0) < 0.5)
+        focus = round(100.0 - (idle / len(snapshots)) * 100, 1)
+
+    # ── Risk + integrity ──────────────────────────────────────────────────────
+    risk = compute_risk(signals)
+    sufficient = coverage >= MIN_COVERAGE
+    integrity = None
+    if sufficient:
+        penalty = max(similarity_scores, default=0.0) * SIMILARITY_WEIGHT
+        integrity = round(max(0.0, 100.0 - risk.score - penalty), 1)
+
+    # ── Summary text ──────────────────────────────────────────────────────────
+    if not sufficient:
+        verdict = f"not scored — only {coverage:.0%} of the expected monitoring data arrived"
+    elif risk.high_severity or similarity_scores or integrity < 60:
+        verdict = "review recommended"
+    elif integrity >= 80:
+        verdict = "no significant concerns"
+    else:
+        verdict = "moderate"
+    typing = (
+        "no data"  if engagement is None else
+        "high"     if engagement >= 70 else
+        "moderate" if engagement >= 40 else
+        "low"
+    )
     summary = (
-        f"Engagement: {eng_label}. "
-        f"Risk signals: {risk_level} ({len(signals)} total). "
-        f"Integrity: {'strong' if integrity >= 80 else 'moderate' if integrity >= 60 else 'review recommended'}."
+        f"Engagement: {typing}. "
+        f"Risk signals: {risk.level} ({risk.incidents} incident{'' if risk.incidents == 1 else 's'}). "
+        f"Integrity: {verdict}."
     )
 
     return AnalyticsScore(
-        engagement_score=round(engagement, 1) if engagement is not None else None,
-        focus_score=round(focus, 1) if focus is not None else None,
-        risk_score=round(risk, 1),
-        integrity_score=round(integrity, 1),
+        engagement_score=engagement,
+        focus_score=focus,
+        risk_score=risk.score,
+        integrity_score=integrity,
+        data_quality="ok" if sufficient else "insufficient",
+        coverage=round(coverage, 2),
         summary=summary,
     )
+
+
+# ── Loading a session's evidence ──────────────────────────────────────────────
+
+def signal_dicts(records) -> list[dict]:
+    return [
+        {"signal_type": s.signal_type.value, "risk_level": s.risk_level.value,
+         "elapsed_seconds": s.elapsed_seconds}
+        for s in records
+    ]
+
+
+def finding_signal(f: Finding) -> dict:
+    return {"signal_type": f.type, "risk_level": f.risk_level, "elapsed_seconds": f.elapsed_seconds}
+
+
+def genuine_reports():
+    """Filter out reports from before starter code stopped being used as a reference:
+    they flagged candidates for resembling the template they were given."""
+    return or_(
+        SimilarityReport.matched_source.is_(None),
+        ~SimilarityReport.matched_source.startswith("starter_", autoescape=True),
+    )
+
+
+async def monitored_until(db: AsyncSession, session: InterviewSession) -> datetime:
+    """When the candidate stopped working. Snapshots stop once they submit, even
+    though the session stays open until the interviewer ends it."""
+    end = min(datetime.now(timezone.utc), deadline(session))
+    if session.ended_at:
+        end = min(end, session.ended_at)
+    submitted = (await db.execute(
+        select(Submission.submitted_at, Submission.is_final)
+        .where(Submission.session_id == session.id)
+    )).all()
+    # The latest run of any kind: a stray early "final" doesn't end monitoring
+    if any(is_final for _, is_final in submitted):
+        end = min(end, max(at for at, _ in submitted))
+    return end
+
+
+@dataclass
+class SessionScore:
+    scores:         AnalyticsScore
+    findings:       list[Finding]    # from the edit log
+    signal_count:   int
+    snapshot_count: int
+
+
+async def score_session(db: AsyncSession, session: InterviewSession) -> SessionScore:
+    snaps = (await db.execute(
+        select(CodeSnapshot.keystroke_rate, CodeSnapshot.captured_at)
+        .where(CodeSnapshot.session_id == session.id)
+    )).all()
+    signals = (await db.execute(
+        select(ProctoringSignal).where(ProctoringSignal.session_id == session.id)
+    )).scalars().all()
+    flagged = (await db.execute(
+        select(SimilarityReport.overall_score).where(
+            SimilarityReport.session_id == session.id,
+            SimilarityReport.is_flagged.is_(True),
+            genuine_reports(),
+        )
+    )).scalars().all()
+
+    coverage = 0.0
+    evidence = signal_dicts(signals)
+    findings: list[Finding] = []
+    if session.started_at:
+        end = await monitored_until(db, session)
+        # A snapshot can land just after the final submission
+        received = sum(1 for s in snaps if s.captured_at <= end + timedelta(seconds=SNAPSHOT_INTERVAL_SECONDS))
+        coverage = snapshot_coverage(received, (end - session.started_at).total_seconds())
+
+        log = await analyse_session(db, session, end)
+        if log:
+            coverage = min(coverage, log.coverage)
+            findings = log.findings
+            if log.events:
+                evidence = [s for s in evidence if s["signal_type"] not in SUPERSEDED_BY_EDIT_LOG]
+            evidence += [finding_signal(f) for f in findings]
+
+    scores = compute_scores(
+        snapshots=[{"keystroke_rate": s.keystroke_rate} for s in snaps],
+        signals=evidence,
+        similarity_scores=list(flagged),
+        coverage=coverage,
+    )
+    return SessionScore(scores, findings, len(signals), len(snaps))

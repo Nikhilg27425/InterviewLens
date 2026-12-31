@@ -1,17 +1,19 @@
 import React, { useState, useEffect } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import {
-  Camera, Mic, Monitor, Wifi, CheckCircle, XCircle,
+  Camera, Mic, Monitor, MonitorSmartphone, ScreenShare, Wifi, CheckCircle, XCircle,
   Loader, AlertTriangle, ChevronRight, Shield,
   RefreshCw,
 } from 'lucide-react'
 import Logo from '../../components/Logo'
 import { BASE_URL, candidateSession, sessionsAPI } from '../../services/api'
+import { canShareScreen, hasExtraMonitor, startScreenShare, useScreenShare } from '../../hooks/useScreenShare'
 
 const CHECKS = [
   { id: 'camera', icon: Camera, label: 'Camera access', desc: 'Required for proctoring' },
   { id: 'mic', icon: Mic, label: 'Microphone access', desc: 'Required for session audio' },
   { id: 'screen', icon: Monitor, label: 'Screen resolution', desc: 'Minimum 1024×768 required' },
+  { id: 'monitors', icon: MonitorSmartphone, label: 'Single monitor', desc: 'Unplug any extra monitors before you begin' },
   { id: 'network', icon: Wifi, label: 'Network speed', desc: 'Stable connection needed' },
 ]
 
@@ -20,8 +22,11 @@ const CHECK_TIMEOUT_MS = 15000
 const RULES = [
   'Do not open any other browser tabs or windows during the test.',
   'Do not copy code from external sources — similarity detection is active.',
-  'Your screen, keystrokes, and webcam feed will be monitored throughout.',
-  'You may not communicate with anyone during the session.',
+  'Your entire screen and camera are shown live to your interviewer. The video is not saved.',
+  'Your browser checks the camera picture for other faces and phones. This happens on your device; only the result is sent.',
+  'Every code edit, paste and moment away from this window is recorded, and your interviewer can replay it.',
+  'Your code is compared with known solutions and earlier submissions, and may be sent to an AI service (never with your name) to suggest questions for your interviewer.',
+  'You may not communicate with anyone else during the session.',
   'Refreshing or navigating away will be logged as a risk signal.',
   'Submit your final answer before the timer expires.',
 ]
@@ -32,6 +37,7 @@ function CheckRow({ icon: Icon, label, desc, status }) {
       <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
         status === 'pass' ? 'bg-emerald-50 text-emerald-600' :
         status === 'fail' ? 'bg-red-50 text-red-500' :
+        status === 'warn' ? 'bg-amber-50 text-amber-600' :
         'bg-gray-100 text-gray-400'
       }`}>
         <Icon size={18} />
@@ -50,6 +56,9 @@ function CheckRow({ icon: Icon, label, desc, status }) {
         {status === 'fail' && (
           <XCircle size={18} className="text-red-500" />
         )}
+        {status === 'warn' && (
+          <AlertTriangle size={18} className="text-amber-500" />
+        )}
         {status === 'idle' && (
           <div className="w-4 h-4 rounded-full border-2 border-gray-200" />
         )}
@@ -62,8 +71,11 @@ export default function CandidateWaitingRoom() {
   const navigate = useNavigate()
   const sessionId = candidateSession.sessionId
   const [checkStates, setCheckStates] = useState({
-    camera: 'idle', mic: 'idle', screen: 'idle', network: 'idle',
+    camera: 'idle', mic: 'idle', screen: 'idle', monitors: 'idle', network: 'idle',
   })
+  const sharing = !!useScreenShare()
+  const [shareError, setShareError] = useState('')
+  const [skipShare, setSkipShare] = useState(false)
   const [rulesRead, setRulesRead] = useState(false)
   const [runningChecks, setRunningChecks] = useState(false)
   const [allPassed, setAllPassed] = useState(false)
@@ -104,9 +116,9 @@ export default function CandidateWaitingRoom() {
     setRunningChecks(true)
     setChecksDone(false)
     setAllPassed(false)
-    setCheckStates({ camera: 'idle', mic: 'idle', screen: 'idle', network: 'idle' })
+    setCheckStates({ camera: 'idle', mic: 'idle', screen: 'idle', monitors: 'idle', network: 'idle' })
 
-    const sequence = ['camera', 'mic', 'screen', 'network']
+    const sequence = ['camera', 'mic', 'screen', 'monitors', 'network']
     const results = {}
 
     for (let i = 0; i < sequence.length; i++) {
@@ -151,6 +163,9 @@ export default function CandidateWaitingRoom() {
             // Check screen resolution (minimum 1024x768)
             passed = window.screen.width >= 1024 && window.screen.height >= 768
           
+          } else if (id === 'monitors') {
+            passed = true   // an extra monitor is a warning, shown below, not a reason to block
+
           } else if (id === 'network') {
             // Round-trip to the interview server
             if (navigator.onLine) {
@@ -166,7 +181,8 @@ export default function CandidateWaitingRoom() {
       }
       
       results[id] = passed
-      setCheckStates((prev) => ({ ...prev, [id]: passed ? 'pass' : 'fail' }))
+      const warn = id === 'monitors' && hasExtraMonitor() === true
+      setCheckStates((prev) => ({ ...prev, [id]: warn ? 'warn' : passed ? 'pass' : 'fail' }))
       
       // Small delay before next check
       await new Promise(resolve => setTimeout(resolve, 200))
@@ -179,7 +195,12 @@ export default function CandidateWaitingRoom() {
     setAllPassed(allChecksPassed)
   }
 
-  const canBegin = allPassed && rulesRead
+  const canBegin = allPassed && rulesRead && (sharing || skipShare)
+
+  const shareScreen = () => {
+    setShareError('')
+    startScreenShare().catch((err) => setShareError(err.message))
+  }
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
@@ -273,6 +294,35 @@ export default function CandidateWaitingRoom() {
                     <p className="text-sm font-semibold text-red-600">
                       Some checks failed. Fix the issues and re-run.
                     </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Screen sharing card */}
+              <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="font-bold text-gray-900">Share your screen</h2>
+                    <p className="text-xs text-gray-400 mt-0.5">
+                      Choose “Entire screen”. Close anything private first: your interviewer sees it live.
+                    </p>
+                  </div>
+                  {sharing ? (
+                    <span className="flex items-center gap-1.5 text-sm font-semibold text-emerald-700"><CheckCircle size={16} /> Sharing</span>
+                  ) : (
+                    <button onClick={shareScreen} disabled={!canShareScreen()}
+                      className="flex items-center gap-2 bg-blue-600 text-white text-sm font-semibold px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 flex-shrink-0">
+                      <ScreenShare size={15} /> Share entire screen
+                    </button>
+                  )}
+                </div>
+                {!sharing && (shareError || !canShareScreen()) && (
+                  <div className="mt-3 text-sm">
+                    <p className="text-red-600">{shareError || 'This browser can’t share the screen. Use Chrome, Edge or Firefox on a computer.'}</p>
+                    <label className="flex items-center gap-2 mt-2 text-gray-600">
+                      <input type="checkbox" checked={skipShare} onChange={(e) => setSkipShare(e.target.checked)} />
+                      I can’t share my screen. Continue, and let my interviewer know.
+                    </label>
                   </div>
                 )}
               </div>
@@ -391,7 +441,11 @@ export default function CandidateWaitingRoom() {
                     ? 'Run the system check and read the rules to continue'
                     : !checksDone
                     ? 'Complete the system check to continue'
-                    : 'Read and acknowledge the rules to continue'}
+                    : !allPassed
+                    ? 'Fix the failed checks to continue'
+                    : !rulesRead
+                    ? 'Read and acknowledge the rules to continue'
+                    : 'Share your screen to continue'}
                 </p>
               )}
             </div>

@@ -13,6 +13,11 @@ from app.models.user import User, UserRole
 from app.schemas.submission import RunRequest, RunResponse, TestCaseResult, SubmissionOut
 from app.services import judge0 as j0
 from app.api.deps import get_current_user, get_session_for_user
+from app.api.routes.analytics import run_similarity_check
+from app.core.ratelimit import code_runs, final_submissions
+from app.services.session_rules import (
+    FINAL_GRACE_SECONDS, RUN_GRACE_SECONDS, ensure_candidate_can_work, ensure_problem_in_session,
+)
 from app.websocket.manager import manager  # broadcast results to interviewer room
 
 router = APIRouter(prefix="/submissions", tags=["submissions"])
@@ -27,8 +32,12 @@ async def run_code(
 ):
     # Validate session
     sess = await get_session_for_user(body.session_id, db, current_user)
-    if sess.status not in (SessionStatus.active, SessionStatus.waiting):
+    if current_user.role == UserRole.candidate:
+        ensure_candidate_can_work(sess, FINAL_GRACE_SECONDS if body.is_final else RUN_GRACE_SECONDS)
+    elif sess.status not in (SessionStatus.active, SessionStatus.waiting):
         raise HTTPException(400, "Session is not active")
+    ensure_problem_in_session(sess, body.problem_id)
+    (final_submissions if body.is_final else code_runs).check(current_user.id)
 
     # Load problem + test cases
     prob = (await db.execute(
@@ -90,6 +99,9 @@ async def run_code(
         },
     )
 
+    if body.is_final and current_user.id == sess.candidate_id:
+        background.add_task(run_similarity_check, sess.id, body.problem_id, body.language, body.source_code)
+
     mask = current_user.role == UserRole.candidate
     results = []
     for r, tc in zip(raw_results, visible_cases):
@@ -126,7 +138,10 @@ async def run_custom(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    await get_session_for_user(session_id, db, current_user)
+    sess = await get_session_for_user(session_id, db, current_user)
+    if current_user.role == UserRole.candidate:
+        ensure_candidate_can_work(sess)
+    code_runs.check(current_user.id)
     try:
         result = await j0.run_custom(source_code, language, stdin)
     except Exception as e:

@@ -36,7 +36,7 @@ def setup_db():
     os.environ["DATABASE_URL"] = TEST_URL
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", TEST_URL)
+    cfg.attributes["database_url"] = TEST_URL
     command.upgrade(cfg, "head")
 
     # Create native enum types that SQLAlchemy's SAEnum emits via create_all
