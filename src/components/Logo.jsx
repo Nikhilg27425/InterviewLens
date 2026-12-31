@@ -1,37 +1,22 @@
 import React from 'react'
 
-export default function Logo({ size = 'md', white = false }) {
-  const sizes = {
-    sm: { icon: 24, text: 'text-base' },
-    md: { icon: 28, text: 'text-lg' },
-    lg: { icon: 36, text: 'text-2xl' },
-  }
-  const s = sizes[size] || sizes.md
-
+export function Eye({ width = 30 }) {
   return (
-    <div className="flex items-center gap-2">
-      {/* Eye icon with circuit ring */}
-      <div
-        className="flex items-center justify-center rounded-full bg-blue-600"
-        style={{ width: s.icon, height: s.icon }}
-      >
-        <svg
-          width={s.icon * 0.6}
-          height={s.icon * 0.6}
-          viewBox="0 0 16 16"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <ellipse cx="8" cy="8" rx="7" ry="4.5" stroke="white" strokeWidth="1.4" />
-          <circle cx="8" cy="8" r="2.2" fill="white" />
-          <circle cx="8" cy="8" r="1" fill="#2563EB" />
-        </svg>
-      </div>
-      <span
-        className={`font-bold tracking-tight ${s.text} ${white ? 'text-white' : 'text-gray-900'}`}
-      >
-        InterviewLens
-      </span>
-    </div>
+    <svg width={width} height={width * 0.6} viewBox="0 0 30 18" fill="none" aria-hidden="true" className="flex-shrink-0">
+      <path d="M1.5 9S6.5 1.5 15 1.5 28.5 9 28.5 9 23.5 16.5 15 16.5 1.5 9 1.5 9Z" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" />
+      <circle cx="15" cy="9" r="4" fill="currentColor" />
+    </svg>
+  )
+}
+
+const SIZES = { sm: [26, 'text-base'], md: [30, 'text-[19px]'], lg: [38, 'text-2xl'] }
+
+export default function Logo({ size = 'md' }) {
+  const [width, text] = SIZES[size] ?? SIZES.md
+  return (
+    <span className="inline-flex items-center gap-3.5 text-ink">
+      <Eye width={width} />
+      <span className={`font-bold tracking-[-0.012em] ${text}`}>InterviewLens</span>
+    </span>
   )
 }
