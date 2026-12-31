@@ -1,6 +1,6 @@
 # InterviewLens - Technology Stack Documentation
 
-## 📋 Table of Contents
+##  Table of Contents
 - [Overview](#overview)
 - [Architecture](#architecture)
 - [Backend Technologies](#backend-technologies)
@@ -17,13 +17,13 @@
 **InterviewLens** is a real-time technical interview platform with live proctoring, code execution, and video streaming capabilities. It enables interviewers to monitor candidates remotely during coding assessments with features like plagiarism detection, behavioral analysis, and real-time code synchronization.
 
 ### Key Features
-- 🎥 **Live Camera Feed** - WebRTC-based real-time video streaming
-- 💻 **Live Code Editor** - Real-time code synchronization with syntax highlighting
-- 🔍 **Proctoring System** - Multi-face detection, tab switching, clipboard monitoring
-- ⚡ **Code Execution** - Remote code compilation and testing via Judge0
-- 🔒 **Secure Authentication** - JWT-based auth with OAuth support (Google, GitHub)
-- 📊 **Analytics Dashboard** - Real-time metrics and performance tracking
-- 🚨 **Plagiarism Detection** - Code similarity analysis using TF-IDF and cosine similarity
+-  **Live Camera Feed** - WebRTC-based real-time video streaming
+-  **Live Code Editor** - Real-time code synchronization with syntax highlighting
+-  **Proctoring System** - Multi-face detection, tab switching, clipboard monitoring
+-  **Code Execution** - Remote code compilation and testing via Judge0
+-  **Secure Authentication** - JWT-based auth with OAuth support (Google, GitHub)
+-  **Analytics Dashboard** - Real-time metrics and performance tracking
+-  **Plagiarism Detection** - Code similarity analysis using TF-IDF and cosine similarity
 
 ---
 
@@ -66,7 +66,7 @@
 
 ## Backend Technologies
 
-### 🐍 Core Framework - Python 3.10+
+###  Core Framework - Python 3.10+
 
 #### **FastAPI** (v0.115.0)
 **Purpose**: High-performance async web framework for building REST APIs
@@ -106,7 +106,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 ---
 
-### 🗄️ Database Layer
+###  Database Layer
 
 #### **PostgreSQL** (via asyncpg)
 **Purpose**: Primary relational database
@@ -172,7 +172,7 @@ alembic upgrade head
 
 ---
 
-### 🔐 Authentication & Security
+###  Authentication & Security
 
 #### **PyJWT / python-jose** (v3.3.0)
 **Purpose**: JSON Web Token (JWT) generation and validation
@@ -239,7 +239,7 @@ is_valid = bcrypt.checkpw(password.encode(), hashed)
 
 ---
 
-### 🔌 Real-time Communication
+###  Real-time Communication
 
 #### **WebSockets** (v13.1)
 **Purpose**: Bidirectional real-time communication
@@ -274,7 +274,7 @@ is_valid = bcrypt.checkpw(password.encode(), hashed)
 
 ---
 
-### 🧮 Data Processing & ML
+###  Data Processing & ML
 
 #### **NumPy** (v2.1.1)
 **Purpose**: Numerical computing library
@@ -308,7 +308,7 @@ similarity = cosine_similarity(vectors[0:1], vectors[1:2])[0][0]
 
 ---
 
-### 🌐 External API Integration
+###  External API Integration
 
 #### **HTTPX** (v0.27.2)
 **Purpose**: Async HTTP client for external API calls
@@ -333,7 +333,7 @@ async with httpx.AsyncClient() as client:
 
 ---
 
-### 📦 Configuration & Environment
+###  Configuration & Environment
 
 #### **Pydantic** (v2.9.2)
 **Purpose**: Data validation using Python type hints
@@ -370,7 +370,7 @@ JUDGE0_URL=https://ce.judge0.com
 
 ## Frontend Technologies
 
-### ⚛️ Core Framework - React 18.3.1
+###  Core Framework - React 18.3.1
 
 #### **React**
 **Purpose**: UI library for building interactive interfaces
@@ -412,7 +412,7 @@ JUDGE0_URL=https://ce.judge0.com
 
 ---
 
-### 🎨 Styling & UI
+###  Styling & UI
 
 #### **Tailwind CSS** (v3.4.13)
 **Purpose**: Utility-first CSS framework
@@ -452,7 +452,7 @@ import { Video, Wifi, AlertTriangle } from 'lucide-react'
 
 ---
 
-### 📊 Data Visualization
+###  Data Visualization
 
 #### **Recharts** (v2.13.0)
 **Purpose**: React chart library
@@ -477,7 +477,7 @@ import { Video, Wifi, AlertTriangle } from 'lucide-react'
 
 ---
 
-### 🎥 Real-time Features
+###  Real-time Features
 
 #### **WebRTC API** (Browser Native)
 **Purpose**: Peer-to-peer video streaming
@@ -541,7 +541,7 @@ useEffect(() => {
 
 ---
 
-### 🔍 Browser APIs
+###  Browser APIs
 
 #### **MediaDevices API**
 **Purpose**: Camera and microphone access
@@ -592,7 +592,7 @@ const stream = await navigator.mediaDevices.getUserMedia({
 
 ---
 
-### 📝 Code Editor
+###  Code Editor
 
 #### **Highlight.js** (v11.12.0)
 **Purpose**: Syntax highlighting for code
@@ -617,7 +617,7 @@ const highlighted = hljs.highlight(code, { language: 'javascript' }).value
 
 ---
 
-### 🌐 HTTP Client
+###  HTTP Client
 
 #### **Axios** (v1.20.0)
 **Purpose**: HTTP client for REST API calls
@@ -646,7 +646,7 @@ const { data } = await sessionsAPI.getAll()
 
 ---
 
-### 🛠️ Build Tools
+###  Build Tools
 
 #### **Vite** (v5.4.8)
 **Purpose**: Frontend build tool and dev server
@@ -681,7 +681,7 @@ npm run preview  # Preview production build
 
 ## Infrastructure & DevOps
 
-### 🐘 PostgreSQL Database
+###  PostgreSQL Database
 
 **Version**: 14+
 
@@ -703,7 +703,7 @@ postgresql+asyncpg://user:password@localhost:5432/interviewlens
 
 ---
 
-### 🔧 Development Tools
+###  Development Tools
 
 #### **Git & GitHub**
 **Purpose**: Version control and collaboration
@@ -738,7 +738,7 @@ npm run dev
 
 ---
 
-### 🧪 Testing
+###  Testing
 
 #### **Pytest** (v8.3.3)
 **Purpose**: Python testing framework
@@ -759,7 +759,7 @@ pytest backend/tests/
 
 ## External Services
 
-### ⚖️ Judge0 CE (Community Edition)
+###  Judge0 CE (Community Edition)
 
 **Purpose**: Remote code execution and testing
 
@@ -791,7 +791,7 @@ pytest backend/tests/
 
 ---
 
-### 🔐 OAuth Providers
+###  OAuth Providers
 
 #### **Google OAuth 2.0**
 **Purpose**: Interviewer authentication
@@ -817,7 +817,7 @@ pytest backend/tests/
 
 ---
 
-### 🌍 STUN Servers (Google)
+###  STUN Servers (Google)
 
 **Purpose**: WebRTC NAT traversal
 
@@ -1017,7 +1017,7 @@ InterviewLens/
 
 ## Security Considerations
 
-### 🔒 Implemented
+###  Implemented
 - JWT-based authentication with 8-hour expiry
 - Bcrypt password hashing with salt
 - CORS configuration for allowed origins
@@ -1027,7 +1027,7 @@ InterviewLens/
 - Session-specific candidate tokens
 - Email validation for OAuth and session assignment
 
-### ⚠️ Recommended for Production
+###  Recommended for Production
 - **TURN Server**: For WebRTC in corporate networks
 - **Rate Limiting**: Prevent API abuse
 - **HTTPS**: SSL/TLS certificates
@@ -1055,14 +1055,14 @@ InterviewLens/
 ## Future Enhancements
 
 ### Planned Features
-- 🎤 **Audio Streaming**: Add microphone support to WebRTC
-- 📹 **Session Recording**: Record interviews for later review
-- 🤖 **AI Code Review**: Automated code quality analysis
-- 📊 **Advanced Analytics**: Heatmaps, keystroke dynamics
-- 🌐 **Multi-language UI**: Internationalization (i18n)
-- 📱 **Mobile App**: React Native for mobile interviewers
-- 🔔 **Real-time Notifications**: Push notifications for alerts
-- 🎓 **Whiteboard**: Collaborative drawing for system design
+-  **Audio Streaming**: Add microphone support to WebRTC
+-  **Session Recording**: Record interviews for later review
+-  **AI Code Review**: Automated code quality analysis
+-  **Advanced Analytics**: Heatmaps, keystroke dynamics
+-  **Multi-language UI**: Internationalization (i18n)
+-  **Mobile App**: React Native for mobile interviewers
+-  **Real-time Notifications**: Push notifications for alerts
+-  **Whiteboard**: Collaborative drawing for system design
 
 ### Technology Additions
 - **Redis**: Caching and session storage
@@ -1093,10 +1093,7 @@ This project is proprietary software. All rights reserved.
 ## Support
 
 For questions or issues:
-- 📧 Email: support@interviewlens.com
-- 🐛 Issues: GitHub Issues
-- 📚 Docs: `/docs` endpoint in API
+-  Email: contact.interviewlens@gmail.com
+-  Docs: `/docs` endpoint in API
 
 ---
-
-**Built with ❤️ using modern web technologies**
