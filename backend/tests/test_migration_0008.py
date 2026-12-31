@@ -67,7 +67,7 @@ def test_single_head(setup_and_teardown):
     from alembic.script import ScriptDirectory
     sd = ScriptDirectory.from_config(setup_and_teardown)
     heads = sd.get_heads()
-    assert heads == ["0010"], f"Expected ['0010'], got {heads}"
+    assert heads == ["0011"], f"Expected ['0011'], got {heads}"
 
 
 def test_alembic_version(setup_and_teardown):

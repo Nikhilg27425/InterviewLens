@@ -21,6 +21,7 @@ from app.schemas.editlog import EditBatchIn
 from app.services.analytics import monitored_until
 from app.services.editlog import analyse_session, announce_findings
 from app.services.session_rules import FINAL_GRACE_SECONDS, ensure_candidate_can_work, ensure_problem_in_session
+from app.websocket.manager import manager
 
 router = APIRouter(prefix="/edit-log", tags=["edit-log"])
 
@@ -59,8 +60,12 @@ async def record_edits(
     await db.execute(insert(EditBatch).values(
         session_id=session_id, stream=body.stream, seq=body.seq,
         events=json.dumps(events, separators=(",", ":")), made_at=server_time(body.made), received_at=now,
+        checks=body.checks and body.checks.model_dump_json(),
     ).on_conflict_do_nothing())
     background.add_task(announce_findings, session_id)
+    if body.checks:
+        background.add_task(manager.broadcast_to_session, str(session_id),
+                            {"type": "checks", **body.checks.model_dump()}, None, True)
     return {"saved": body.seq}
 
 

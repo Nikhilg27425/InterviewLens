@@ -47,7 +47,7 @@ if ($backendRunning -and $frontendRunning) {
 # Start backend if not running
 if (-not $backendRunning) {
     Write-Host "🔧 Starting Backend Server..." -ForegroundColor Cyan
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PSScriptRoot\backend'; Write-Host '🐍 Backend Server' -ForegroundColor Green; python -m uvicorn app.main:app --reload"
+    Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PSScriptRoot\backend'; Write-Host '🐍 Backend Server' -ForegroundColor Green; python -m app.db.init_db; python -m uvicorn app.main:app --reload"
     Write-Host "✓ Backend starting on http://localhost:8000" -ForegroundColor Green
     Start-Sleep -Seconds 3
 }

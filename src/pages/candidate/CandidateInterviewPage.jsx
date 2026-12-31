@@ -3,17 +3,19 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import {
   Clock, ChevronLeft, ChevronRight, CheckCircle,
   AlertTriangle, Send, Maximize2, Minimize2,
-  List, X, HelpCircle, AlertCircle, Wifi, WifiOff, Loader, MessageSquare,
+  List, Mic, MicOff, X, HelpCircle, AlertCircle, Wifi, WifiOff, Loader, MessageSquare,
 } from 'lucide-react'
 import Logo from '../../components/Logo'
 import CodeEditorPane from '../../components/CodeEditorPane'
+import { LevelMeter, StreamAudio } from '../../components/LiveAudio'
 import { useProctoring } from '../../hooks/useProctoring'
 import { useEditRecorder } from '../../hooks/useEditRecorder'
 import { useInterviewSocket } from '../../hooks/useInterviewSocket'
 import { useWebRTC } from '../../hooks/useWebRTC'
 import { useCameraChecks } from '../../hooks/useCameraChecks'
+import { useEvidence } from '../../hooks/useEvidence'
 import { startScreenShare, useScreenShare } from '../../hooks/useScreenShare'
-import { analyticsAPI, candidateSession, sessionsAPI, submissionsAPI } from '../../services/api'
+import { analyticsAPI, apiErrorMessage, candidateSession, sessionsAPI, submissionsAPI } from '../../services/api'
 import { loadSessionProblems } from '../../services/problems'
 
 const SNAPSHOT_INTERVAL_MS = 30000
@@ -30,6 +32,19 @@ const CAMERA_HINTS = {
   no_face:        'We can’t see your face. Check your light and camera angle.',
   multiple_faces: 'Someone else seems to be in view.',
   phone_detected: 'Please put your phone out of view.',
+}
+
+const SUBMIT_ATTEMPTS = 3
+const SUBMIT_RETRY_MS = 2000
+
+/** What to submit for a problem: its code in the language last used for it, or null if untouched. */
+function answerFor(problem, { lang, codes, usedLang }) {
+  const changed = (l) => {
+    const code = codes[problem.id]?.[l]
+    return code?.trim() && code !== problem.starterCode[l]
+  }
+  const language = [usedLang[problem.id], lang, ...Object.keys(codes[problem.id] ?? {})].find((l) => l && changed(l))
+  return language ? { language, code: codes[problem.id][language] } : null
 }
 
 // Map a /submissions/run test result onto the editor's result shape
@@ -171,6 +186,8 @@ function InterviewWorkspace({ sessionId }) {
   const [showSubmitModal, setShowSubmitModal] = useState(false)
   const [submitting, setSubmitting]     = useState(false)
   const [submitError, setSubmitError]   = useState('')
+  const [canLeave, setCanLeave]         = useState(false)   // nothing more can be saved
+  const [usedLang, setUsedLang]         = useState({})      // problem id -> language last edited
   const [showHelp, setShowHelp]         = useState(false)
   const [messages, setMessages]         = useState([])
   const [chatOpen, setChatOpen]         = useState(false)
@@ -178,6 +195,13 @@ function InterviewWorkspace({ sessionId }) {
   const [chatInput, setChatInput]       = useState('')
   const [timeWarning, setTimeWarning]   = useState(null)
   const [clockOffset, setClockOffset]   = useState(0)   // server clock minus local clock, ms
+
+  // What this interview asks for. With nobody watching there is no live video or sound, and
+  // the shared screen only serves the photos, so it needs consent to those.
+  const live = session?.mode !== 'unattended'
+  const disabledChecks = session?.disabled_checks ?? []
+  const cameraOn = !disabledChecks.includes('camera')
+  const screenOn = !disabledChecks.includes('screen') && (live || !!session?.consented_at)
 
   const problem = problems[currentIdx]
   const TOTAL = (session?.duration_minutes || 60) * 60
@@ -195,6 +219,10 @@ function InterviewWorkspace({ sessionId }) {
           navigate('/candidate/submitted', { replace: true })
           return
         }
+        if (sess.mode === 'unattended' && sess.submitted_at) {
+          navigate('/candidate/explain', { replace: true })
+          return
+        }
         const probs = await loadSessionProblems(sess)
         if (cancelled) return
         setSession(sess)
@@ -208,6 +236,7 @@ function InterviewWorkspace({ sessionId }) {
         if (draft?.lang) setLang(draft.lang)
         if (draft?.currentIdx != null && draft.currentIdx < probs.length) setCurrentIdx(draft.currentIdx)
         if (draft?.solved) setSolved(draft.solved)
+        if (draft?.usedLang) setUsedLang(draft.usedLang)
       } catch (err) {
         if (!cancelled) setLoadError(err.response?.data?.detail || 'Could not load your interview.')
       }
@@ -234,8 +263,8 @@ function InterviewWorkspace({ sessionId }) {
 
   // ── WebRTC video streaming ──
   const screenStream = useScreenShare()
-  const { localStream, startVideo, stopVideo, connectionState } = useWebRTC({
-    role: 'candidate', send, subscribe, connected, screenStream,
+  const { localStream, remoteStream: interviewerAudio, startVideo, stopVideo, connectionState, muted, setMuted } = useWebRTC({
+    role: 'candidate', send, subscribe, connected: connected && !!session && live, screenStream,
   })
   const videoRef = useRef(null)
 
@@ -245,9 +274,13 @@ function InterviewWorkspace({ sessionId }) {
     elapsedSeconds: elapsed,
     ws: null,   // signals go via REST batch (persisted + broadcast by the server)
     enabled: !!session,
+    monitors: screenOn,
   })
 
-  const cameraStatus = useCameraChecks({ stream: localStream, report })
+  const { saveStill } = useEvidence({ session, screenStream, elapsedSeconds: elapsed })
+  const cameraStatus = useCameraChecks({
+    stream: cameraOn ? localStream : null, report, onFlag: saveStill, gaze: !disabledChecks.includes('gaze'),
+  })
 
   // Tell the interviewer when the screen isn't shared, after a moment to fix it
   const sharing = !!screenStream
@@ -255,12 +288,12 @@ function InterviewWorkspace({ sessionId }) {
   const hasShared = useRef(false)
   if (sharing) hasShared.current = true
   useEffect(() => {
-    if (!session || sharing) return undefined
+    if (!session || sharing || !screenOn) return undefined
     const t = setTimeout(
       () => report('screen_share_stopped', { reason: hasShared.current ? 'stopped sharing' : 'not sharing' }),
       SHARE_GRACE_MS)
     return () => clearTimeout(t)
-  }, [session, sharing, report])
+  }, [session, sharing, screenOn, report])
 
   const shareScreen = () => {
     setShareError('')
@@ -278,15 +311,26 @@ function InterviewWorkspace({ sessionId }) {
 
   // Latest values for timers/handlers without re-arming them every render
   const latest = useRef({})
-  latest.current = { problem, problems, lang, codes, elapsed, chatOpen }
+  latest.current = { problem, problems, lang, codes, usedLang, elapsed, chatOpen, cameraStatus, localStream, sharing }
+
+  // Sent with every heartbeat, so a check that stops working is noticed
+  useEffect(() => recorder.setChecks(() => {
+    const { cameraStatus: status, localStream: stream, sharing: screen } = latest.current
+    const track = stream?.getVideoTracks()[0]
+    return {
+      camera:   !!track && track.readyState === 'live' && !track.muted,
+      detector: status === 'loading' || status === 'unavailable' ? status : 'ok',
+      screen,
+    }
+  }), [recorder])
 
   // ── Persist work locally so a refresh never loses code ──
   useEffect(() => {
     if (!problems.length) return
     try {
-      localStorage.setItem(draftKey(sessionId), JSON.stringify({ codes, lang, currentIdx, solved }))
+      localStorage.setItem(draftKey(sessionId), JSON.stringify({ codes, lang, currentIdx, solved, usedLang }))
     } catch { /* storage full or disabled */ }
-  }, [codes, lang, currentIdx, solved, problems.length, sessionId])
+  }, [codes, lang, currentIdx, solved, usedLang, problems.length, sessionId])
 
   const pushMessage = useCallback((from, text) => {
     setMessages((prev) => [...prev, {
@@ -301,8 +345,9 @@ function InterviewWorkspace({ sessionId }) {
     const { problem: current, problems: all, lang: l, codes: c } = latest.current
     if (!current) return
     for (const p of all) {
-      if (p.id !== current.id && c[p.id]?.[l] !== p.starterCode[l]) {
-        send({ type: 'code_update', problem_id: p.id, language: l, code: c[p.id]?.[l] ?? '' })
+      const answer = answerFor(p, latest.current)
+      if (p.id !== current.id && answer) {
+        send({ type: 'code_update', problem_id: p.id, language: answer.language, code: answer.code })
       }
     }
     send({ type: 'code_update', problem_id: current.id, language: l, code: c[current.id]?.[l] ?? '' })
@@ -389,12 +434,12 @@ function InterviewWorkspace({ sessionId }) {
   // ── Start camera once the session is loaded ──
   useEffect(() => {
     if (!session) return undefined
-    startVideo().catch((err) => {
+    startVideo({ audio: live, camera: cameraOn }).catch((err) => {
       console.error('Failed to start camera:', err)
-      report('camera_off', { reason: 'could not start' })
+      if (cameraOn) report('camera_off', { reason: 'could not start' })
     })
     return () => stopVideo()
-  }, [session, startVideo, stopVideo, report])
+  }, [session, live, cameraOn, startVideo, stopVideo, report])
 
   // ── Display local video stream ──
   useEffect(() => {
@@ -427,6 +472,7 @@ function InterviewWorkspace({ sessionId }) {
 
   const handleCodeChange = (val, source) => {
     keystrokes.current++
+    setUsedLang((prev) => (prev[problem.id] === lang ? prev : { ...prev, [problem.id]: lang }))
     recorder.edit(problem.id, lang, val, source)
     setCodes((prev) => ({
       ...prev,
@@ -451,36 +497,74 @@ function InterviewWorkspace({ sessionId }) {
 
   const handleMarkSolved = () => setSolved((p) => ({ ...p, [problem.id]: true }))
 
+  // problem id -> { code, data }: answers the server already has, so a retry skips them
+  const saved = useRef({})
+
   async function handleFinalSubmit() {
     setSubmitting(true)
     setSubmitError('')
-    const { lang: l, codes: c } = latest.current
-    const results = await Promise.allSettled(problems.map((p) => {
-      const code = c[p.id]?.[l]
-      if (!code || code === p.starterCode[l]) return Promise.resolve(null)
-      return submissionsAPI.run({
-        session_id: sessionId, problem_id: p.id, language: l, source_code: code, is_final: true,
-      })
-    }))
-    const summary = problems.map((p, i) => {
-      const r = results[i]
-      const data = r.status === 'fulfilled' ? r.value?.data : null
+    const answers = problems.map((p) => ({ problem: p, ...answerFor(p, latest.current) })).filter((a) => a.code)
+
+    let failed = []
+    for (let attempt = 1; attempt <= SUBMIT_ATTEMPTS; attempt++) {
+      const todo = answers.filter((a) => saved.current[a.problem.id]?.code !== a.code)
+      const results = await Promise.allSettled(todo.map(async (a) => {
+        const { data } = await submissionsAPI.run({
+          session_id: sessionId, problem_id: a.problem.id, language: a.language, source_code: a.code, is_final: true,
+        })
+        saved.current[a.problem.id] = { code: a.code, data }
+      }))
+      failed = results.flatMap((r, i) => (r.status === 'rejected' ? [{ title: todo[i].problem.title, err: r.reason }] : []))
+      // 403/410: time is up or the interview has ended, so trying again can't help
+      if (!failed.length || failed.every((f) => [403, 410].includes(f.err.response?.status))) break
+      if (attempt < SUBMIT_ATTEMPTS) await new Promise((r) => setTimeout(r, SUBMIT_RETRY_MS))
+    }
+    await recorder.flush()
+
+    if (failed.length) {
+      const final = failed.every((f) => [403, 410].includes(f.err.response?.status))
+      setSubmitError(
+        `Not submitted: ${failed.map((f) => f.title).join(', ')}. ${failed[0].err.response ? apiErrorMessage(failed[0].err) : 'You seem to be offline.'} ` +
+        (final ? 'Tell your interviewer. Your work is still saved in this browser.' : 'Your work is safe. Please try again.'))
+      setCanLeave(final)
+      setShowSubmitModal(true)
+      setSubmitting(false)
+      return
+    }
+    await finish()
+  }
+
+  async function finish() {
+    setSubmitting(true)
+    const summary = problems.map((p) => {
+      const data = saved.current[p.id]?.data
       return {
         title: p.title,
         difficulty: p.difficulty,
         passed: data?.passed_cases ?? 0,
         total: data?.total_cases ?? p.testCases.length,
         attempted: !!data,
+        graded: data?.graded ?? true,
       }
     })
     sessionStorage.setItem('submission_summary', JSON.stringify({
       title: session?.title, elapsed: latest.current.elapsed, problems: summary,
     }))
-    await recorder.flush()
+    let next = 'done'
+    try {
+      next = (await sessionsAPI.submit(sessionId)).data.next
+    } catch (err) {
+      if (!live && err.response?.status !== 410) {
+        setSubmitError('Your code is saved, but the interview could not be finished. Please try again.')
+        setShowSubmitModal(true)
+        setSubmitting(false)
+        return
+      }
+    }
+    if (!canLeave) { try { localStorage.removeItem(draftKey(sessionId)) } catch { /* ignore */ } }
     send({ type: 'candidate_submitted' })
-    try { localStorage.removeItem(draftKey(sessionId)) } catch { /* ignore */ }
     stopVideo()
-    navigate('/candidate/submitted')
+    navigate(next === 'explain' ? '/candidate/explain' : '/candidate/submitted')
   }
 
   if (loadError) {
@@ -654,10 +738,10 @@ function InterviewWorkspace({ sessionId }) {
         </div>
       </header>
 
-      {!sharing && (
+      {screenOn && !sharing && (
         <div role="alert" className="bg-amber-50 border-b border-amber-200 px-5 py-2 flex items-center justify-between gap-4 flex-shrink-0">
           <p className="text-sm text-amber-900">
-            {shareError || 'Your screen isn’t being shared. Your interviewer will be told. You can keep working.'}
+            {shareError || 'Your screen isn’t being shared, and your interviewer will see that. You can keep working.'}
           </p>
           <button onClick={shareScreen} className="bg-amber-600 text-white text-sm font-semibold px-3 py-1.5 rounded-lg hover:bg-amber-700 flex-shrink-0">
             Share entire screen
@@ -755,7 +839,7 @@ function InterviewWorkspace({ sessionId }) {
             )}
 
             {submitError && (
-              <p className="text-xs text-red-600 mb-3">{submitError}</p>
+              <p role="alert" className="text-xs text-red-600 mb-3">{submitError}</p>
             )}
 
             <div className="flex gap-3">
@@ -767,11 +851,11 @@ function InterviewWorkspace({ sessionId }) {
                 Go Back
               </button>
               <button
-                onClick={handleFinalSubmit}
+                onClick={canLeave ? finish : handleFinalSubmit}
                 disabled={submitting}
                 className="flex-1 bg-blue-600 text-white rounded-xl py-2.5 text-sm font-semibold hover:bg-blue-700 transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
               >
-                {submitting ? <><Loader size={13} className="animate-spin" /> Submitting…</> : <>Confirm &amp; Submit</>}
+                {submitting ? <><Loader size={13} className="animate-spin" /> Submitting…</> : canLeave ? 'Finish' : submitError ? 'Try again' : <>Confirm &amp; Submit</>}
               </button>
             </div>
           </div>
@@ -855,7 +939,16 @@ function InterviewWorkspace({ sessionId }) {
       {/* ── Camera preview (small pip in corner) ── */}
       {localStream && (
         <div className="fixed bottom-4 right-4 z-50">
-          <div className="relative w-40 h-[120px] bg-black rounded-xl overflow-hidden shadow-lg border-2 border-gray-300">
+          <StreamAudio stream={interviewerAudio} />
+          {localStream.getAudioTracks().length > 0 && (
+            <button type="button" onClick={() => setMuted(!muted)} aria-pressed={muted}
+              className="flex items-center gap-2 mb-1 bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs font-semibold text-gray-700 shadow">
+              {muted ? <MicOff size={13} className="text-red-600" /> : <Mic size={13} className="text-emerald-600" />}
+              {muted ? 'Unmute' : 'Mute'}
+              {!muted && <LevelMeter stream={localStream} label="Your microphone level" />}
+            </button>
+          )}
+          {cameraOn && <div className="relative w-40 h-[120px] bg-black rounded-xl overflow-hidden shadow-lg border-2 border-gray-300">
             <video
               ref={videoRef}
               autoPlay
@@ -865,12 +958,12 @@ function InterviewWorkspace({ sessionId }) {
             />
             <div className="absolute top-2 left-2 bg-red-500 text-white text-xs px-2 py-0.5 rounded-full flex items-center gap-1">
               <span className="w-1.5 h-1.5 bg-white rounded-full animate-pulse" />
-              LIVE
+              {live ? 'LIVE' : 'ON'}
             </div>
             <div className="absolute bottom-2 left-2 text-white text-[10px] bg-black/50 px-2 py-0.5 rounded">
-              {connectionState === 'connected' ? '● Connected' : connectionState}
+              {live ? (connectionState === 'connected' ? '● Connected' : connectionState) : 'Checks only'}
             </div>
-          </div>
+          </div>}
           {CAMERA_HINTS[cameraStatus] && (
             <p role="status" className="mt-1 w-40 text-xs bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2 py-1">{CAMERA_HINTS[cameraStatus]}</p>
           )}

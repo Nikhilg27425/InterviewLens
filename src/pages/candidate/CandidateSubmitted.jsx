@@ -32,7 +32,7 @@ export default function CandidateSubmitted() {
   const PROBLEMS_SUMMARY = (summary?.problems || []).map((p) => ({
     title: p.title,
     difficulty: p.difficulty,
-    status: p.total > 0 && p.passed === p.total ? 'Solved' : p.attempted ? 'Attempted' : 'Not attempted',
+    status: p.total > 0 && p.graded !== false && p.passed === p.total ? 'Solved' : p.attempted ? 'Attempted' : 'Not attempted',
     score: p.passed,
     max: p.total,
   }))

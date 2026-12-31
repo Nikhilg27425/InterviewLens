@@ -134,7 +134,8 @@ export const sessionsAPI = {
   update:       (id, data) => api.patch(`/api/sessions/${id}`, data),
   start:        (id)       => api.post(`/api/sessions/${id}/start`),
   end:          (id)       => api.post(`/api/sessions/${id}/end`),
-  join:         (id)       => api.post(`/api/sessions/${id}/join`),
+  join:         (id, data) => api.post(`/api/sessions/${id}/join`, data),
+  submit:       (id)       => api.post(`/api/sessions/${id}/submit`, null, { timeout: 60000 }),
   cancel:       (id)       => api.post(`/api/sessions/${id}/cancel`),
   resendInvite: (id)       => api.post(`/api/sessions/${id}/invite`),
   invitePreview:(id)       => api.get(`/api/sessions/${id}/invite-preview`),
@@ -198,6 +199,30 @@ export const followUpsAPI = {
   suggest: (sessionId, problemId, language) =>
     api.post(`/api/follow-ups/session/${sessionId}`, { problem_id: problemId, language }, { timeout: 45000 }),
 }
+
+/** Photos behind flags. Images need the login header, so they're fetched rather than linked. */
+export const evidenceAPI = {
+  add:    (sessionId, data) => api.post(`/api/evidence/session/${sessionId}`, data),
+  addIdentity: (sessionId, data) => api.post(`/api/evidence/session/${sessionId}/identity`, data),
+  image:  (id)              => api.get(`/api/evidence/${id}/image`, { responseType: 'blob' }),
+  remove: (id)              => api.delete(`/api/evidence/${id}`),
+}
+
+/** What the checks found, and the interviewer's decisions */
+export const reviewsAPI = {
+  get:    (sessionId)                     => api.get(`/api/reviews/session/${sessionId}`),
+  decide: (sessionId, key, verdict, note) => api.put(`/api/reviews/session/${sessionId}`, { key, verdict, note }),
+  decideIdentity: (sessionId, verdict)    => api.put(`/api/reviews/session/${sessionId}/identity`, { verdict }),
+}
+
+/** Questions about their own code, answered after an unattended interview */
+export const explanationsAPI = {
+  next:   (sessionId)       => api.get(`/api/explanations/session/${sessionId}/next`),
+  answer: (sessionId, data) => api.post(`/api/explanations/session/${sessionId}/answer`, data),
+}
+
+/** STUN/TURN servers for live video and audio */
+export const iceServersAPI = { get: () => api.get('/api/ice-servers') }
 
 export default api
 

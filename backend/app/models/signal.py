@@ -28,6 +28,8 @@ class SignalType(str, enum.Enum):
     no_face         = "no_face"
     phone_detected  = "phone_detected"
     camera_off      = "camera_off"
+    virtual_camera  = "virtual_camera"
+    looking_away    = "looking_away"
 
     # Screen
     multiple_monitors    = "multiple_monitors"
@@ -66,6 +68,8 @@ RISK_MAP: dict[SignalType, RiskLevel] = {
     # Object detection makes mistakes, so one sighting stays below "high"
     SignalType.phone_detected:  RiskLevel.medium,
     SignalType.camera_off:      RiskLevel.medium,
+    SignalType.virtual_camera:  RiskLevel.low,      # also used for blurred backgrounds
+    SignalType.looking_away:    RiskLevel.low,
     SignalType.multiple_monitors:    RiskLevel.low,
     SignalType.screen_share_stopped: RiskLevel.medium,
     SignalType.code_similarity: RiskLevel.high,
@@ -83,6 +87,8 @@ DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'signaltype') THEN
         ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'phone_detected';
         ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'camera_off';
+        ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'virtual_camera';
+        ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'looking_away';
         ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'multiple_monitors';
         ALTER TYPE signaltype ADD VALUE IF NOT EXISTS 'screen_share_stopped';
     END IF;

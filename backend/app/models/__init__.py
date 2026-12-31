@@ -7,10 +7,11 @@ from app.models.snapshot import CodeSnapshot
 from app.models.similarity import SimilarityReport
 from app.models.editlog import EditBatch
 from app.models.reference import ReferenceSolution
+from app.models.review import Evidence, Explanation, FindingReview
 from app.models.subscription import Subscription, PaymentRecord, WebhookEvent
 
 __all__ = [
     "User", "Problem", "TestCase", "InterviewSession",
-    "Submission", "ProctoringSignal", "CodeSnapshot", "SimilarityReport", "EditBatch", "ReferenceSolution",
+    "Submission", "ProctoringSignal", "CodeSnapshot", "SimilarityReport", "EditBatch", "ReferenceSolution", "Evidence", "Explanation", "FindingReview",
     "Subscription", "PaymentRecord", "WebhookEvent",
 ]

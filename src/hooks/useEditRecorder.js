@@ -35,11 +35,12 @@ export function createRecorder(sessionId, upload = editLogAPI.record) {
   let away = false
   let stopped = false
   let sending = null
+  let readChecks = () => null   // current state of the camera, detector and screen share
 
   const cut = () => {
     if (stopped) return
     do {
-      queue.push({ stream, seq: ++seq, made: now(), events: events.splice(0, MAX_EVENTS) })
+      queue.push({ stream, seq: ++seq, made: now(), checks: readChecks(), events: events.splice(0, MAX_EVENTS) })
     } while (events.length)
     lastBatchAt = now()
   }
@@ -79,6 +80,8 @@ export function createRecorder(sessionId, upload = editLogAPI.record) {
   }
 
   const recorder = {
+    /** `read` returns { camera, detector, screen }, sent with every batch. */
+    setChecks(read) { readChecks = read },
     open(problemId, language, code) {
       const key = `${problemId}|${language}`
       if (texts[key] === code) return

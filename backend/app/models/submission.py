@@ -32,6 +32,10 @@ class Submission(Base):
     is_final: Mapped[bool] = mapped_column(Boolean, default=False)  # final submit vs run
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+    @property
+    def graded(self) -> bool:
+        return self.results_json is not None
+
     session:   Mapped["InterviewSession"] = relationship("InterviewSession", back_populates="submissions")
     problem:   Mapped["Problem"]          = relationship("Problem", back_populates="submissions")
     candidate: Mapped["User | None"]      = relationship("User")

@@ -309,7 +309,7 @@ async def get_overview(
     ids = [s.id for s in sessions]
 
     # Signal counts per session per risk level
-    per_session: dict[str, dict[str, int]] = {str(i): {"high": 0, "medium": 0, "low": 0} for i in ids}
+    per_session: dict[str, dict] = {str(i): {"high": 0, "medium": 0, "low": 0, "needs_review": False} for i in ids}
     if ids:
         rows = (await db.execute(
             select(ProctoringSignal.session_id, ProctoringSignal.risk_level, func.count())
@@ -321,8 +321,17 @@ async def get_overview(
             if bucket in per_session[str(sid)]:
                 per_session[str(sid)][bucket] += count
 
+    # Finished interviews carry their result, which also covers the edit log, similarity and
+    # review decisions. Raw signal counts are only for ones still running or older ones.
+    for s in sessions:
+        if s.result_json:
+            result = json.loads(s.result_json)
+            per_session[str(s.id)] = {**result["counts"], "needs_review": result["needs_review"]}
+        else:
+            per_session[str(s.id)]["needs_review"] = per_session[str(s.id)]["high"] > 0
+
     scored = [s.final_score for s in sessions if s.final_score is not None]
-    flagged_ids = {sid for sid, c in per_session.items() if c["high"] > 0}
+    flagged_ids = {sid for sid, c in per_session.items() if c["needs_review"]}
 
     # Last 6 calendar months, oldest first
     now = datetime.now(timezone.utc)

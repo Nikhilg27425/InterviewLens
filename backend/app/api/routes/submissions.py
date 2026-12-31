@@ -1,5 +1,6 @@
 import uuid
 import json
+import logging
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -21,6 +22,7 @@ from app.services.session_rules import (
 from app.websocket.manager import manager  # broadcast results to interviewer room
 
 router = APIRouter(prefix="/submissions", tags=["submissions"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/run", response_model=RunResponse)
@@ -56,11 +58,17 @@ async def run_code(
     try:
         raw_results = await j0.run_all(body.source_code, body.language, visible_cases)
     except Exception as e:
-        raise HTTPException(502, f"Code execution failed: {e}")
+        if not body.is_final:
+            raise HTTPException(502, f"Code execution failed: {e}")
+        # Never lose a final answer because the code runner is down: keep it ungraded
+        logger.warning("Final submission stored without grading: %s", e)
+        raw_results = None
+    graded = raw_results is not None
+    raw_results = raw_results or []
 
     # Aggregate
     passed = sum(1 for r in raw_results if r["passed"])
-    total  = len(raw_results)
+    total  = len(visible_cases)
 
     runtimes = [float(r["time"].rstrip("ms")) for r in raw_results if r.get("time")]
     memories = [float(r["memory"].rstrip(" KB")) for r in raw_results if r.get("memory")]
@@ -72,10 +80,10 @@ async def run_code(
         candidate_id=current_user.id,
         language=body.language,
         source_code=body.source_code,
-        results_json=json.dumps(raw_results),
+        results_json=json.dumps(raw_results) if graded else None,
         passed_cases=passed,
         total_cases=total,
-        is_accepted=(passed == total),
+        is_accepted=graded and passed == total,
         avg_runtime_ms=sum(runtimes) / len(runtimes) if runtimes else None,
         avg_memory_kb=sum(memories) / len(memories) if memories else None,
         is_final=body.is_final,
@@ -94,7 +102,8 @@ async def run_code(
             "language":      body.language,
             "passed":        passed,
             "total":         total,
-            "is_accepted":   passed == total,
+            "is_accepted":   sub.is_accepted,
+            "graded":        graded,
             "is_final":      body.is_final,
         },
     )
@@ -124,7 +133,8 @@ async def run_code(
         submission_id=sub.id,
         passed_cases=passed,
         total_cases=total,
-        is_accepted=passed == total,
+        is_accepted=sub.is_accepted,
+        graded=graded,
         results=results,
     )
 

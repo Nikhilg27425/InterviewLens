@@ -1,7 +1,10 @@
 import uuid
 from datetime import datetime, timezone
-from pydantic import BaseModel, Field
+from typing import Literal
+from pydantic import BaseModel, Field, field_validator
 from app.models.session import SessionStatus
+
+Check = Literal["camera", "screen", "gaze", "identity"]     # session_rules.CHECKS
 
 
 class SessionCreate(BaseModel):
@@ -13,6 +16,9 @@ class SessionCreate(BaseModel):
     candidate_role: str | None = None
     scheduled_at: datetime | None = None
     send_invite: bool = True             # email the candidate their access details
+    mode: Literal["live", "unattended"] = "live"
+    available_until: datetime | None = None    # last moment to begin
+    disabled_checks: list[Check] = []
 
 
 class InviteStatus(BaseModel):
@@ -55,10 +61,24 @@ class SessionOut(BaseModel):
     final_score: int | None
     invite_sent_at: datetime | None = None
     invite: InviteStatus | None = None   # set on responses that just (re)sent an invite
+    mode: str = "live"
+    available_until: datetime | None = None
+    disabled_checks: list[str] = []
+    consented_at: datetime | None = None
+    submitted_at: datetime | None = None
     # Lets the browser correct for a wrong local clock when counting down
     server_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     model_config = {"from_attributes": True}
+
+    @field_validator("disabled_checks", mode="before")
+    @classmethod
+    def from_column(cls, v):
+        return [c for c in v.split(",") if c] if isinstance(v, str) else v or []
+
+
+class JoinRequest(BaseModel):
+    consent: bool = False     # to photos being saved when something is flagged
 
 
 class SessionPublic(BaseModel):
@@ -91,5 +111,6 @@ class SessionSummary(BaseModel):
     final_score: int | None
     invite_sent_at: datetime | None = None
     problem_ids: str | None = None
+    mode: str = "live"
 
     model_config = {"from_attributes": True}

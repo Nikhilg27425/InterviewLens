@@ -50,6 +50,14 @@ class InterviewSession(Base):
     # Guards idempotent credit-back on cancellation.
     quota_consumed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
+    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="live", server_default="live")   # live | unattended
+    available_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)   # last moment to begin
+    disabled_checks: Mapped[str | None] = mapped_column(Text, nullable=True)     # comma-separated, see session_rules.CHECKS
+    consented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)      # to photos being kept
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    identity_verdict: Mapped[str | None] = mapped_column(String(20), nullable=True)   # match | mismatch
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)         # scores when the interview ended
+
     interviewer: Mapped["User"] = relationship("User", back_populates="sessions_as_interviewer", foreign_keys=[interviewer_id])
     candidate: Mapped["User | None"] = relationship("User", back_populates="sessions_as_candidate", foreign_keys=[candidate_id])
 

@@ -7,6 +7,7 @@ Callers must be inside a get_db transaction (flush, not commit).
 import uuid
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.subscription import Subscription, PaymentRecord
@@ -42,26 +43,22 @@ class PaymentFailedError(Exception):
 
 # ── Read helpers ──────────────────────────────────────────────────────────────
 
+async def _ensure_subscription(user_id: uuid.UUID, db: AsyncSession) -> None:
+    """Create the free default if there is none. Safe when several requests do it at once."""
+    now = datetime.now(timezone.utc)
+    await db.execute(insert(Subscription).values(
+        id=uuid.uuid4(), user_id=user_id, tier="free", interviews_used=0, interviews_limit=5,
+        period_start=now, updated_at=now,
+    ).on_conflict_do_nothing(index_elements=["user_id"]))
+
+
 async def get_subscription(user_id: uuid.UUID, db: AsyncSession) -> Subscription:
     """Fetch subscription for user. Creates a free-tier default if none exists."""
-    sub = (await db.execute(
-        select(Subscription).where(Subscription.user_id == user_id)
-    )).scalar_one_or_none()
-
+    query = select(Subscription).where(Subscription.user_id == user_id)
+    sub = (await db.execute(query)).scalar_one_or_none()
     if sub is None:
-        now = datetime.now(timezone.utc)
-        sub = Subscription(
-            user_id=user_id,
-            tier="free",
-            interviews_used=0,
-            interviews_limit=5,
-            period_start=now,
-            period_end=None,
-            updated_at=now,
-        )
-        db.add(sub)
-        await db.flush()
-
+        await _ensure_subscription(user_id, db)
+        sub = (await db.execute(query)).scalar_one()
     return sub
 
 
@@ -92,25 +89,11 @@ async def consume_quota_and_create_session(
     If flush raises (DB constraint etc.) the entire transaction rolls back,
     including the interviews_used increment.
     """
-    sub = (await db.execute(
-        select(Subscription)
-        .where(Subscription.user_id == user_id)
-        .with_for_update()
-    )).scalar_one_or_none()
-
+    query = select(Subscription).where(Subscription.user_id == user_id).with_for_update()
+    sub = (await db.execute(query)).scalar_one_or_none()
     if sub is None:
-        # Edge case: create free default inside this transaction
-        now = datetime.now(timezone.utc)
-        sub = Subscription(
-            user_id=user_id,
-            tier="free",
-            interviews_used=0,
-            interviews_limit=5,
-            period_start=now,
-            updated_at=now,
-        )
-        db.add(sub)
-        await db.flush()
+        await _ensure_subscription(user_id, db)
+        sub = (await db.execute(query)).scalar_one()
 
     if not check_quota(sub):
         raise QuotaExceededError(

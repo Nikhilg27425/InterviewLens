@@ -55,6 +55,16 @@ services:
       - key: EMAIL_FROM
         sync: false
 
+      # ── TURN relay for video and audio on strict networks (optional) ──
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_SECRET
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
+
       # ── Claude API: AI comparison answers and follow-up questions (optional) ──
       - key: ANTHROPIC_API_KEY
         sync: false

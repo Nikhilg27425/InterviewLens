@@ -98,7 +98,7 @@ export default function Dashboard() {  const [showNew, setShowNew] = useState(fa
 
   const rows = sessions
     .filter((s) => activeTab !== 'Live' || s.status === 'active' || s.status === 'waiting')
-    .filter((s) => activeTab !== 'Risk Alerts' || riskFor(s.id).high > 0)
+    .filter((s) => activeTab !== 'Risk Alerts' || riskFor(s.id).needs_review)
 
   // Interviews created per day over the last 7 days
   const weekly = useMemo(() => Array.from({ length: 7 }, (_, i) => {
@@ -116,7 +116,7 @@ export default function Dashboard() {  const [showNew, setShowNew] = useState(fa
   const today = new Date().toDateString()
   const completedToday = sessions.filter((s) => s.ended_at && new Date(s.ended_at).toDateString() === today).length
   const counts = (status) => sessions.filter((s) => s.status === status).length
-  const needsReview = sessions.filter((s) => riskFor(s.id).high > 0).slice(0, 4)
+  const needsReview = sessions.filter((s) => riskFor(s.id).needs_review).slice(0, 4)
   const lastEvent = (s) => new Date(s.ended_at || s.started_at || s.created_at)
   const recent = [...sessions].sort((a, b) => lastEvent(b) - lastEvent(a)).slice(0, 5)
 
@@ -343,7 +343,7 @@ export default function Dashboard() {  const [showNew, setShowNew] = useState(fa
         <div className="bg-white rounded-2xl border border-gray-100 p-5">
           <div className="mb-4">
             <h2 className="font-semibold text-gray-900">Needs Review</h2>
-            <p className="text-xs text-gray-400 mt-0.5">Sessions with high-risk proctoring signals</p>
+            <p className="text-xs text-gray-400 mt-0.5">Finished interviews with open findings, and live ones with high-risk signals</p>
           </div>
           {needsReview.length === 0 ? (
             <p className="text-sm text-gray-400">No flagged sessions.</p>
@@ -357,7 +357,7 @@ export default function Dashboard() {  const [showNew, setShowNew] = useState(fa
                     <p className="text-xs text-gray-400 truncate">{s.title}</p>
                   </div>
                   <span className="px-2 py-1 rounded-md text-xs font-bold bg-red-100 text-red-600">
-                    {riskFor(s.id).high} high
+                    {riskFor(s.id).high ? `${riskFor(s.id).high} high` : 'Review'}
                   </span>
                   <ChevronRight size={14} className="text-gray-300" />
                 </Link>

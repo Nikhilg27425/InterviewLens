@@ -27,6 +27,7 @@ import CandidateLogin from './pages/candidate/CandidateLogin'
 import CandidateWaitingRoom from './pages/candidate/CandidateWaitingRoom'
 import CandidateInterviewPage from './pages/candidate/CandidateInterviewPage'
 import CandidateSubmitted from './pages/candidate/CandidateSubmitted'
+import CandidateExplain from './pages/candidate/CandidateExplain'
 
 export default function App() {
   return (
@@ -44,6 +45,7 @@ export default function App() {
           <Route path="/candidate/login" element={<CandidateLogin />} />
           <Route path="/candidate/waiting-room" element={<CandidateWaitingRoom />} />
           <Route path="/candidate/interview" element={<CandidateInterviewPage />} />
+          <Route path="/candidate/explain" element={<CandidateExplain />} />
           <Route path="/candidate/submitted" element={<CandidateSubmitted />} />
 
           {/* ── Interviewer app (with sidebar + navbar) - PROTECTED ── */}

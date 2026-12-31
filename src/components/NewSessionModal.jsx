@@ -48,6 +48,9 @@ export default function NewSessionModal({ onClose, onCreated }) {
     duration_minutes: 60,
     scheduled_at: '',
     send_invite: true,
+    mode: 'live',
+    available_until: '',
+    checks: { camera: true, screen: true, gaze: true, identity: true },
   })
   const [selected, setSelected] = useState([])
   const [query, setQuery] = useState('')
@@ -95,6 +98,9 @@ export default function NewSessionModal({ onClose, onCreated }) {
         scheduled_at: form.scheduled_at ? new Date(form.scheduled_at).toISOString() : null,
         send_invite: form.send_invite && !!form.candidate_email.trim(),
         problem_ids: selected, // in the order they were picked
+        mode: form.mode,
+        available_until: form.available_until ? new Date(form.available_until).toISOString() : null,
+        disabled_checks: Object.keys(form.checks).filter((c) => !form.checks[c]),
       })
       setCreated(data)
       onCreated?.(data)
@@ -200,6 +206,42 @@ export default function NewSessionModal({ onClose, onCreated }) {
                     <input type="datetime-local" value={form.scheduled_at} onChange={set('scheduled_at')} className={input} />
                   </div>
                 </div>
+              </section>
+
+              {/* How it is taken */}
+              <section className="space-y-3">
+                <p className="text-xs font-bold text-gray-400 uppercase tracking-wide">Format</p>
+                <div className="grid grid-cols-2 gap-3">
+                  {[
+                    ['live', 'Live', 'You watch, listen and ask questions.'],
+                    ['unattended', 'On their own', 'You review it afterwards. They explain their code in writing at the end.'],
+                  ].map(([value, label, desc]) => (
+                    <label key={value} className={`p-3 border rounded-xl cursor-pointer ${form.mode === value ? 'border-blue-500 bg-blue-50/50' : 'border-gray-200'}`}>
+                      <input type="radio" name="mode" value={value} checked={form.mode === value} onChange={set('mode')} className="mr-2" />
+                      <span className="text-sm font-semibold text-gray-800">{label}</span>
+                      <span className="block text-xs text-gray-500 mt-0.5">{desc}</span>
+                    </label>
+                  ))}
+                </div>
+                {form.mode === 'unattended' && (
+                  <div>
+                    <label htmlFor="available-until" className="block text-xs font-semibold text-gray-600 mb-1">Must begin before <span className="font-normal text-gray-400">(optional)</span></label>
+                    <input id="available-until" type="datetime-local" value={form.available_until} onChange={set('available_until')} className={input} />
+                  </div>
+                )}
+                <fieldset>
+                  <legend className="text-xs font-semibold text-gray-600 mb-1">Checks</legend>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                    {[['camera', 'Camera, faces and phones'], ['gaze', 'Often looking to one side'], ['screen', 'Screen share and monitors'], ['identity', 'Identity photos']].map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-2 text-sm text-gray-700">
+                        <input type="checkbox" checked={form.checks[key] && (key !== 'gaze' || form.checks.camera)} disabled={key === 'gaze' && !form.checks.camera}
+                          onChange={(e) => setForm({ ...form, checks: { ...form.checks, [key]: e.target.checked } })} />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="text-xs text-gray-400 mt-1">Switch one off if a candidate needs an adjustment. It never counts against them.</p>
+                </fieldset>
               </section>
 
               {/* Problems */}

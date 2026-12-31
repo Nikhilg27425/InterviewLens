@@ -7,11 +7,12 @@ import {
 } from 'lucide-react'
 import Logo from '../../components/Logo'
 import { BASE_URL, candidateSession, sessionsAPI } from '../../services/api'
+import IdentityCheck from '../../components/IdentityCheck'
 import { canShareScreen, hasExtraMonitor, startScreenShare, useScreenShare } from '../../hooks/useScreenShare'
 
 const CHECKS = [
   { id: 'camera', icon: Camera, label: 'Camera access', desc: 'Required for proctoring' },
-  { id: 'mic', icon: Mic, label: 'Microphone access', desc: 'Required for session audio' },
+  { id: 'mic', icon: Mic, label: 'Microphone access', desc: 'So your interviewer can hear you' },
   { id: 'screen', icon: Monitor, label: 'Screen resolution', desc: 'Minimum 1024×768 required' },
   { id: 'monitors', icon: MonitorSmartphone, label: 'Single monitor', desc: 'Unplug any extra monitors before you begin' },
   { id: 'network', icon: Wifi, label: 'Network speed', desc: 'Stable connection needed' },
@@ -19,17 +20,20 @@ const CHECKS = [
 
 const CHECK_TIMEOUT_MS = 15000
 
-const RULES = [
-  'Do not open any other browser tabs or windows during the test.',
-  'Do not copy code from external sources — similarity detection is active.',
-  'Your entire screen and camera are shown live to your interviewer. The video is not saved.',
-  'Your browser checks the camera picture for other faces and phones. This happens on your device; only the result is sent.',
-  'Every code edit, paste and moment away from this window is recorded, and your interviewer can replay it.',
-  'Your code is compared with known solutions and earlier submissions, and may be sent to an AI service (never with your name) to suggest questions for your interviewer.',
-  'You may not communicate with anyone else during the session.',
-  'Refreshing or navigating away will be logged as a risk signal.',
-  'Submit your final answer before the timer expires.',
-]
+/** The rules that apply to this interview, given what it checks. */
+function rulesFor({ live, camera, screen }) {
+  return [
+    'Do not open any other browser tabs or windows during the test.',
+    'Do not copy code from external sources.',
+    live && `Your interviewer ${[camera && 'sees your camera', screen && 'sees your entire screen'].filter(Boolean).join(', ') || 'follows your code'} live and can hear you. You can mute yourself. Sound is never recorded.`,
+    !live && 'Nobody watches live. Your interviewer reviews the interview afterwards. After submitting you get a few short questions about your code.',
+    camera && 'Your browser checks the camera picture for other people and phones, and whether you often look to one side. This happens on your device.',
+    'Every code edit, paste and moment away from this window is recorded, and your interviewer can replay it.',
+    'Your code is compared with known solutions and earlier submissions, and may be sent to an AI service (never with your name) to suggest questions about it.',
+    'You may not communicate with anyone else during the session.',
+    'Submit your final answer before the timer expires.',
+  ].filter(Boolean)
+}
 
 function CheckRow({ icon: Icon, label, desc, status }) {
   return (
@@ -77,6 +81,8 @@ export default function CandidateWaitingRoom() {
   const [shareError, setShareError] = useState('')
   const [skipShare, setSkipShare] = useState(false)
   const [rulesRead, setRulesRead] = useState(false)
+  const [consent, setConsent] = useState(false)
+  const [identified, setIdentified] = useState(false)
   const [runningChecks, setRunningChecks] = useState(false)
   const [allPassed, setAllPassed] = useState(false)
   const [checksDone, setChecksDone] = useState(false)
@@ -98,13 +104,21 @@ export default function CandidateWaitingRoom() {
 
   if (!sessionId) return <Navigate to="/candidate/login" replace />
 
+  const live = session?.mode !== 'unattended'
+  const uses = (check) => !session?.disabled_checks?.includes(check)
+  const camera = uses('camera')
+  // With nobody watching, the screen is only used for photos, so only with consent
+  const screen = uses('screen') && (live || consent)
+  const isAsked = { camera, mic: live, monitors: uses('screen') }
+  const checks = CHECKS.filter(({ id }) => isAsked[id] ?? true)
+
   const problemCount = session?.problem_ids ? session.problem_ids.split(',').filter(Boolean).length : null
 
   const beginInterview = async () => {
     setJoining(true)
     setError('')
     try {
-      await sessionsAPI.join(sessionId)
+      await sessionsAPI.join(sessionId, { consent })
       navigate('/candidate/interview')
     } catch (err) {
       setError(err.response?.data?.detail || 'Could not start the interview. Please try again.')
@@ -118,7 +132,7 @@ export default function CandidateWaitingRoom() {
     setAllPassed(false)
     setCheckStates({ camera: 'idle', mic: 'idle', screen: 'idle', monitors: 'idle', network: 'idle' })
 
-    const sequence = ['camera', 'mic', 'screen', 'monitors', 'network']
+    const sequence = checks.map(({ id }) => id)
     const results = {}
 
     for (let i = 0; i < sequence.length; i++) {
@@ -195,7 +209,7 @@ export default function CandidateWaitingRoom() {
     setAllPassed(allChecksPassed)
   }
 
-  const canBegin = allPassed && rulesRead && (sharing || skipShare)
+  const canBegin = allPassed && rulesRead && (!screen || sharing || skipShare)
 
   const shareScreen = () => {
     setShareError('')
@@ -252,7 +266,7 @@ export default function CandidateWaitingRoom() {
                 </div>
 
                 <div className="divide-y divide-gray-50 mb-5">
-                  {CHECKS.map(({ id, icon, label, desc }) => (
+                  {checks.map(({ id, icon, label, desc }) => (
                     <CheckRow
                       key={id}
                       icon={icon}
@@ -298,13 +312,17 @@ export default function CandidateWaitingRoom() {
                 )}
               </div>
 
+              {uses('identity') && session && (
+                <IdentityCheck sessionId={sessionId} done={identified} onDone={() => setIdentified(true)} />
+              )}
+
               {/* Screen sharing card */}
-              <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
+              {screen && <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <h2 className="font-bold text-gray-900">Share your screen</h2>
                     <p className="text-xs text-gray-400 mt-0.5">
-                      Choose “Entire screen”. Close anything private first: your interviewer sees it live.
+                      Choose “Entire screen”. Close anything private first{live ? ': your interviewer sees it live' : ''}.
                     </p>
                   </div>
                   {sharing ? (
@@ -325,7 +343,7 @@ export default function CandidateWaitingRoom() {
                     </label>
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* Rules card */}
               <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
@@ -335,7 +353,7 @@ export default function CandidateWaitingRoom() {
                 </p>
 
                 <ul className="space-y-3 mb-6">
-                  {RULES.map((rule, i) => (
+                  {rulesFor({ live, camera, screen: uses('screen') }).map((rule, i) => (
                     <li key={i} className="flex items-start gap-3">
                       <div className="w-5 h-5 bg-orange-50 border border-orange-200 rounded-full flex items-center justify-center text-orange-600 text-xs font-bold flex-shrink-0 mt-0.5">
                         {i + 1}
@@ -358,6 +376,15 @@ export default function CandidateWaitingRoom() {
                   </div>
                   <span className="text-sm text-gray-700 leading-relaxed">
                     I have read and understood the assessment rules and agree to comply throughout my session.
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-3 cursor-pointer mt-4 pt-4 border-t border-gray-100">
+                  <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-1 w-4 h-4 flex-shrink-0" />
+                  <span className="text-sm text-gray-700 leading-relaxed">
+                    <strong>Optional:</strong> I agree that single photos may be saved for my interviewer: from my camera when a check flags
+                    something{uses('screen') && ', and of my shared screen when I leave this window'}. Only my interviewer’s side can see them, and they are
+                    deleted after 30 days.
                   </span>
                 </label>
               </div>
@@ -392,7 +419,7 @@ export default function CandidateWaitingRoom() {
                 <div className="mt-4 pt-4 border-t border-gray-100">
                   <div className="flex items-center gap-2 text-xs text-gray-400">
                     <Shield size={12} className="text-blue-500" />
-                    AI-proctored · Encrypted · Auto-saved
+                    {live ? 'Live with your interviewer' : 'On your own'} · Auto-saved
                   </div>
                 </div>
               </div>

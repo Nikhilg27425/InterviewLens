@@ -33,6 +33,18 @@ ABSENCE_PASS_MS    = 300_000
 MAX_SILENCE = timedelta(seconds=90)
 
 
+# A check has to be down this long before it's worth mentioning
+CHECK_OFF_MIN = timedelta(seconds=60)
+
+# Two copies of the interview running at once. A reload overlaps for a moment at most.
+OPEN_TWICE_MIN = timedelta(seconds=30)
+
+
+# These appear at most once per problem, at a time that can move as the interview goes on
+ONCE_TYPES = {"linear_typing", "submission_mismatch", "camera_check_off", "screen_check_off",
+              "detector_off", "opened_twice", "missing_batches"}
+
+
 @dataclass
 class Finding:
     type:            str
@@ -45,6 +57,12 @@ class Finding:
 
     def __post_init__(self):
         self.elapsed_seconds = self.t // 1000
+
+    @property
+    def key(self) -> str:
+        """Identifies this finding across recalculations, for alerts and reviews."""
+        parts = [self.type, self.problem_id or "-", self.language or "-"]
+        return ":".join(parts if self.type in ONCE_TYPES else [*parts, str(self.t)])
 
 
 @dataclass
@@ -68,6 +86,7 @@ class Batch:
     seq:     int
     made_at: datetime
     events:  list[dict]
+    checks:  dict | None = None
 
 
 @dataclass
@@ -138,6 +157,7 @@ def analyse(
     runs: list[Run],
     started_at: datetime,
     ended_at: datetime,          # when monitoring should have stopped
+    unused: frozenset[str] | set[str] = frozenset(),   # checks this interview doesn't use
 ) -> Analysis:
     out = Analysis(events=_merge(batches))
     if not batches:
@@ -292,8 +312,45 @@ def analyse(
         by_stream[b.stream].add(b.seq)
     missing = sum(max(seqs) - len(seqs) for seqs in by_stream.values())
     if missing:
-        add("monitoring_gap", "medium", (last_made - started_at).total_seconds() * 1000,
+        add("missing_batches", "medium", (last_made - started_at).total_seconds() * 1000,
             f"{missing} recording batch{'' if missing == 1 else 'es'} never arrived")
+
+    # ── Checks that weren't running ───────────────────────────────────────────
+    belongs_to = {"camera_check_off": "camera", "screen_check_off": "screen", "detector_off": "camera"}
+    down = {
+        "camera_check_off": ("medium", "The camera was off", lambda c: not c["camera"]),
+        "screen_check_off": ("medium", "The screen wasn't shared", lambda c: not c["screen"]),
+        # Our problem more often than theirs: old computers, blocked downloads
+        "detector_off":     ("low", "Face and phone detection wasn't working",
+                             lambda c: c["camera"] and c["detector"] in ("loading", "unavailable")),
+    }
+    timed = sorted((b for b in batches if b.checks and b.made_at <= ended_at), key=lambda b: b.made_at)
+    for type_, (risk, text_, is_down) in down.items():
+        if belongs_to[type_] in unused:
+            continue
+        total_down, first = timedelta(), None
+        for b, following in zip(timed, [*(t.made_at for t in timed[1:]), ended_at]):
+            if is_down(b.checks):
+                # Longer silences are already reported as gaps
+                total_down += min(max(following - b.made_at, timedelta()), MAX_SILENCE)
+                first = first or b.made_at
+        if total_down >= CHECK_OFF_MIN:
+            add(type_, risk, (first - started_at).total_seconds() * 1000,
+                f"{text_} for {_duration(total_down.total_seconds() * 1000)}")
+
+    # ── Opened twice ──────────────────────────────────────────────────────────
+    spans: dict[str, list[datetime]] = {}
+    for b in batches:
+        lo, hi = spans.get(b.stream, [b.made_at, b.made_at])
+        spans[b.stream] = [min(lo, b.made_at), max(hi, b.made_at)]
+    ordered = sorted(spans.values())
+    latest_end = None
+    for lo, hi in ordered:
+        if latest_end and min(latest_end, hi) - lo > OPEN_TWICE_MIN:
+            add("opened_twice", "medium", (lo - started_at).total_seconds() * 1000,
+                "The interview was open in two places at the same time")
+            break
+        latest_end = max(latest_end or hi, hi)
 
     out.findings.sort(key=lambda f: f.t)
     return out
@@ -318,6 +375,7 @@ async def analyse_session(db, session, ended_at: datetime) -> Analysis | None:
     from app.models.editlog import SERVER_STREAM, EditBatch
     from app.models.problem import Problem
     from app.models.submission import Submission
+    from app.services.session_rules import unused_checks
 
     rows = (await db.execute(
         select(EditBatch).where(EditBatch.session_id == session.id).order_by(EditBatch.id)
@@ -331,11 +389,14 @@ async def analyse_session(db, session, ended_at: datetime) -> Analysis | None:
     )).scalars().all()
 
     def work() -> Analysis:
-        batches = [Batch(r.stream, r.seq, r.made_at, json.loads(r.events)) for r in rows if r.stream != SERVER_STREAM]
+        batches = [
+            Batch(r.stream, r.seq, r.made_at, json.loads(r.events), json.loads(r.checks) if r.checks else None)
+            for r in rows if r.stream != SERVER_STREAM
+        ]
         return analyse(
             batches, contexts,
             [Run(str(r.problem_id), r.language, r.source_code, r.submitted_at, r.is_accepted) for r in runs],
-            session.started_at, ended_at,
+            session.started_at, ended_at, unused_checks(session),
         )
 
     problem_ids = {e["p"] for r in rows for e in json.loads(r.events) if e.get("p")} | {str(r.problem_id) for r in runs}
@@ -357,8 +418,6 @@ def _context(problem) -> ProblemContext:
 # ── Live alerts ───────────────────────────────────────────────────────────────
 
 LIVE_CHECK_SECONDS = 15
-# These settle only over time, or are recomputed as the interview goes on: once is enough
-_ONCE = {"linear_typing", "submission_mismatch", "monitoring_gap"}
 
 # session id -> (when last checked, findings already announced). In memory, like the
 # WebSocket rooms: after a restart the interviewer may see an alert a second time.
@@ -384,7 +443,8 @@ async def announce_findings(session_id) -> None:
         session = await db.get(InterviewSession, session_id)
         log = session and await analyse_session(db, session, datetime.now().astimezone())
     for f in log.findings if log else []:
-        ident = (f.type, f.problem_id, f.language, None if f.type in _ONCE else f.t)
+        # A growing gap keeps the same start, so it's announced once too
+        ident = f.key
         if ident in announced:
             continue
         announced.add(ident)

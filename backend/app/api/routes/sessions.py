@@ -11,10 +11,13 @@ from app.models.session import InterviewSession, SessionStatus
 from app.models.problem import Problem
 from app.models.user import User, UserRole
 from app.schemas.session import (
-    SessionCreate, SessionUpdate, SessionOut, SessionSummary, SessionPublic, InviteStatus, InvitePreview,
+    SessionCreate, SessionUpdate, SessionOut, SessionSummary, SessionPublic, JoinRequest, InviteStatus, InvitePreview,
 )
 from app.services import email as mailer
 from app.services.editlog import expect_recording
+from app.services.reviews import store_result
+from app.services.session_rules import ensure_can_begin
+from app.services.unattended import finish, prepare_questions
 from app.services.entitlement import (
     consume_quota_and_create_session, refund_quota, QuotaExceededError,
 )
@@ -154,6 +157,9 @@ async def create_session(
         scheduled_at=body.scheduled_at,
         status=SessionStatus.scheduled,
         quota_consumed=False,
+        mode=body.mode,
+        available_until=body.available_until,
+        disabled_checks=",".join(sorted(set(body.disabled_checks))) or None,
     )
 
     # Phase 1: atomic quota check + session creation (single transaction)
@@ -267,6 +273,7 @@ async def end_session(
     session.status = SessionStatus.completed
     session.ended_at = datetime.now(timezone.utc)
     await db.flush()
+    await store_result(db, session)
     await db.refresh(session)
     return session
 
@@ -337,6 +344,7 @@ async def invite_preview(
 @router.post("/{session_id}/join", response_model=SessionOut)
 async def join_session(
     session_id: uuid.UUID,
+    body: JoinRequest | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -349,6 +357,10 @@ async def join_session(
         raise HTTPException(403, "Not your session")
     if session.status in CLOSED:
         raise HTTPException(410, "Session is no longer active")
+    ensure_can_begin(session)
+    if body and body.consent and not session.consented_at:
+        session.consented_at = datetime.now(timezone.utc)
+        await db.flush()
     if session.status != SessionStatus.active:
         session.status = SessionStatus.active
         session.started_at = session.started_at or datetime.now(timezone.utc)
@@ -356,3 +368,31 @@ async def join_session(
         await db.flush()
         await db.refresh(session)
     return _for_viewer(session, current_user)
+
+
+@router.post("/{session_id}/submit")
+async def submit_session(
+    session_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The candidate is done. An unattended interview goes on to questions about their code
+    ("explain") or, if there is nothing to ask about, closes right away ("done")."""
+    session = (await db.execute(
+        select(InterviewSession).where(InterviewSession.id == session_id).with_for_update()
+    )).scalar_one_or_none()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    if session.candidate_id != current_user.id:
+        raise HTTPException(403, "Not your session")
+    if session.status != SessionStatus.active:
+        return {"next": "done"}
+    first_time = session.submitted_at is None
+    session.submitted_at = session.submitted_at or datetime.now(timezone.utc)
+    await db.flush()
+    if session.mode != "unattended":
+        return {"next": "done"}
+    if first_time and not await prepare_questions(db, session):
+        await finish(db, session.id)
+        return {"next": "done"}
+    return {"next": "explain"}

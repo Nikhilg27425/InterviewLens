@@ -189,7 +189,9 @@ export default function Interviews() {
                     <td className="px-5 py-4">
                       {r.high ? <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-red-100 text-red-600">High · {r.high}</span>
                         : r.medium ? <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-orange-100 text-orange-600">Medium · {r.medium}</span>
-                        : <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-green-100 text-green-700">Clean</span>}
+                        : r.needs_review ? <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">Needs review</span>
+                        : s.started_at ? <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-green-100 text-green-700">Nothing found</span>
+                        : <span className="text-xs text-gray-400">—</span>}
                     </td>
                     <td className="px-5 py-4">
                       <span className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full ${st.cls}`}>

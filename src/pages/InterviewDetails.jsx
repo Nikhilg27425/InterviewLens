@@ -11,8 +11,10 @@ import { sessionsAPI, analyticsAPI, signalsAPI, submissionsAPI } from '../servic
 import { loadSessionProblems } from '../services/problems'
 import InviteControls from '../components/InviteControls'
 import CodeReplay from '../components/CodeReplay'
+import ReviewPanel from '../components/ReviewPanel'
+import { labelFor } from '../components/findingLabels'
 
-const tabs = ['Evaluation', 'Code Replay', 'Submissions', 'Similarity Analysis']
+const tabs = ['Evaluation', 'Review', 'Code Replay', 'Submissions', 'Similarity Analysis']
 
 const titleCase = (s = '') => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 const fmtElapsed = (s) =>
@@ -60,7 +62,7 @@ function SignalCard({ signal }) {
         <div className="flex-1 min-w-0">
           <p className={`text-[10px] font-bold tracking-wide uppercase ${style.text}`}>{signal.risk_level} risk</p>
           <div className="flex items-center justify-between gap-2">
-            <p className="text-sm font-semibold text-gray-900">{titleCase(signal.signal_type)}</p>
+            <p className="text-sm font-semibold text-gray-900">{labelFor(signal.signal_type)}</p>
             <span className="text-xs text-gray-400 flex-shrink-0">{fmtElapsed(signal.elapsed_seconds)}</span>
           </div>
           {signal.detail && (
@@ -107,7 +109,7 @@ function SubmissionRow({ sub, problemTitle }) {
           </p>
         </div>
         <span className={`text-sm font-bold ${sub.is_accepted ? 'text-emerald-600' : 'text-gray-700'}`}>
-          {sub.passed_cases}/{sub.total_cases}
+          {sub.graded ? `${sub.passed_cases}/${sub.total_cases}` : 'Not graded'}
         </span>
         {open ? <ChevronUp size={14} className="text-gray-400" /> : <ChevronDown size={14} className="text-gray-400" />}
       </button>
@@ -364,7 +366,7 @@ export default function InterviewDetails() {
                       <div className="flex items-center justify-between">
                         <p className="text-sm font-semibold text-gray-900">{problem.title}</p>
                         <span className={`text-xs font-bold ${best?.is_accepted ? 'text-emerald-600' : best ? 'text-amber-600' : 'text-gray-400'}`}>
-                          {best ? `${best.passed_cases}/${best.total_cases} tests` : 'Not attempted'}
+                          {!best ? 'Not attempted' : best.graded ? `${best.passed_cases}/${best.total_cases} tests` : 'Not graded'}
                         </span>
                       </div>
                       <p className="text-xs text-gray-400 mt-0.5">{problem.difficulty} · {attempts} run{attempts === 1 ? '' : 's'}</p>
@@ -404,6 +406,10 @@ export default function InterviewDetails() {
                   </button>
                 </form>
               </div>
+            )}
+
+            {activeTab === 'Review' && (
+              <ReviewPanel sessionId={id} problemTitle={problemTitle} onScores={(s) => setScores((prev) => ({ ...prev, ...s }))} />
             )}
 
             {activeTab === 'Code Replay' && <CodeReplay sessionId={id} problemTitle={problemTitle} />}

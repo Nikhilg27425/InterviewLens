@@ -30,6 +30,7 @@ class RunResponse(BaseModel):
     passed_cases: int
     total_cases: int
     is_accepted: bool
+    graded: bool = True      # False: saved, but the code runner was unavailable
     results: list[TestCaseResult]
 
 
@@ -42,6 +43,7 @@ class SubmissionOut(BaseModel):
     passed_cases: int
     total_cases: int
     is_accepted: bool
+    graded: bool
     is_final: bool
     avg_runtime_ms: float | None
     avg_memory_kb: float | None

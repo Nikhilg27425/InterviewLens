@@ -430,3 +430,24 @@ def test_startup_adds_new_signal_types_to_an_existing_database(client):
     added = asyncio.run(go())
     assert {"phone_detected", "camera_off", "multiple_monitors", "screen_share_stopped"} <= added
     assert added <= {t.value for t in SignalType}
+
+
+def test_check_status_is_stored_and_shown_live(client):
+    iv = Interview(client)
+    checks = {"camera": True, "detector": "unavailable", "screen": False}
+    staff_jwt = iv.staff["Authorization"].split()[1]
+    with client.websocket_connect(f"/ws/{iv.id}?token={staff_jwt}") as staff:
+        assert _batch(iv, checks=checks).status_code == 201
+        assert staff.receive_json() == {"type": "checks", **checks}
+    assert _batch(iv, seq=2, checks={**checks, "detector": "fine"}).status_code == 422
+
+
+def test_final_answer_survives_a_code_runner_outage(client):
+    iv = Interview(client)
+    with patch("app.services.judge0.run_all", side_effect=RuntimeError("down")):
+        assert iv.run().status_code == 502
+        r = iv.run(final=True)
+    assert r.status_code == 200
+    assert (r.json()["graded"], r.json()["is_accepted"], r.json()["total_cases"]) == (False, False, 1)
+    [stored] = client.get(f"/api/submissions/session/{iv.id}", headers=iv.staff).json()
+    assert stored["is_final"] and stored["graded"] is False and stored["source_code"] == "print(1)"

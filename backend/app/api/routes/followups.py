@@ -3,18 +3,14 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_session_for_interviewer
 from app.core.ratelimit import ai_requests
 from app.db.base import get_db
 from app.models.problem import Problem
-from app.models.snapshot import CodeSnapshot
 from app.models.user import User
-from app.services.analytics import monitored_until
-from app.services.editlog import analyse_session
-from app.services.followups import Evidence, Question, suggest
+from app.services.followups import Question, gather_evidence, suggest
 from app.services.session_rules import ensure_problem_in_session
 
 router = APIRouter(prefix="/follow-ups", tags=["follow-ups"])
@@ -44,23 +40,6 @@ async def suggest_follow_ups(
         raise HTTPException(404, "Problem not found")
     ai_requests.check(current_user.id)
 
-    key = (str(body.problem_id), body.language)
-    log = session.started_at and await analyse_session(db, session, await monitored_until(db, session))
-    code = log.code.get(key) if log else None
-    if code is None:
-        code = (await db.execute(
-            select(CodeSnapshot.source_code).where(
-                CodeSnapshot.session_id == session_id, CodeSnapshot.problem_id == body.problem_id,
-                CodeSnapshot.language == body.language,
-            ).order_by(CodeSnapshot.captured_at.desc()).limit(1)
-        )).scalar_one_or_none() or ""
-
-    evidence = Evidence(
-        code=code,
-        language=body.language,
-        pasted=[e["ins"] for e in reversed(log.events)
-                if e.get("origin") == "external" and (e["p"], e["l"]) == key] if log else [],
-        findings=[f for f in log.findings if (f.problem_id, f.language) == key] if log else [],
-    )
+    evidence = await gather_evidence(db, session, problem, body.language)
     questions, source = await suggest(problem, evidence)
     return {"questions": questions, "source": source}

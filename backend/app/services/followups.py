@@ -11,10 +11,15 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.problem import Problem
+from app.models.session import InterviewSession
+from app.models.snapshot import CodeSnapshot
 from app.services import ai
-from app.services.editlog import Finding
+from app.services.analytics import monitored_until
+from app.services.editlog import Finding, analyse_session
 from app.services.references import describe, starter_code
 from app.services.similarity import strip_starter
 
@@ -153,6 +158,27 @@ def template_questions(e: Evidence, starter: str) -> list[Question]:
     # Vary the change request with the code, but keep it stable while the code is
     question, listen_for = _CHANGES[len(own.split()) % len(_CHANGES)]
     return [*questions, Question(question=question, listen_for=listen_for, quote="")]
+
+
+async def gather_evidence(db: AsyncSession, session: InterviewSession, problem: Problem, language: str) -> Evidence:
+    """The candidate's current code for one problem, and what was noticed about it."""
+    key = (str(problem.id), language)
+    log = session.started_at and await analyse_session(db, session, await monitored_until(db, session))
+    code = log.code.get(key) if log else None
+    if code is None:
+        code = (await db.execute(
+            select(CodeSnapshot.source_code).where(
+                CodeSnapshot.session_id == session.id, CodeSnapshot.problem_id == problem.id,
+                CodeSnapshot.language == language,
+            ).order_by(CodeSnapshot.captured_at.desc()).limit(1)
+        )).scalar_one_or_none() or ""
+    return Evidence(
+        code=code,
+        language=language,
+        pasted=[e["ins"] for e in reversed(log.events)
+                if e.get("origin") == "external" and (e["p"], e["l"]) == key] if log else [],
+        findings=[f for f in log.findings if (f.problem_id, f.language) == key] if log else [],
+    )
 
 
 async def suggest(problem: Problem, e: Evidence) -> tuple[list[Question], str]:

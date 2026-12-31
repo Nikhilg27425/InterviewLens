@@ -5,14 +5,18 @@
  * The candidate sees this status, so they can fix bad lighting before it counts.
  */
 import { useEffect, useRef, useState } from 'react'
-import { createCondition, createDetector } from './cameraChecks'
+import { createGazeTracker, headTurn } from './gaze'
+import { createCondition, createDetector, isVirtualCamera } from './cameraChecks'
 
 const SAMPLE_MS = 3000
 
-export function useCameraChecks({ stream, report }) {
+/** `onFlag(type, video)` is called with the frame that raised a flag still showing. */
+export function useCameraChecks({ stream, report, onFlag, gaze = true }) {
   const [status, setStatus] = useState('loading')
   const reportRef = useRef(report)
   reportRef.current = report
+  const flagRef = useRef(onFlag)
+  flagRef.current = onFlag
 
   useEffect(() => {
     if (!stream) return undefined
@@ -25,6 +29,7 @@ export function useCameraChecks({ stream, report }) {
     let detector = null
     let timer = null
     let stopped = false
+    const gazeTracker = createGazeTracker()
     const conditions = {
       no_face:        createCondition({ needed: 4 }),    // ~12s: people look away and lean out
       multiple_faces: createCondition({ needed: 2 }),
@@ -35,7 +40,11 @@ export function useCameraChecks({ stream, report }) {
       // A hidden tab may hand out stale frames; being away is reported separately
       if (document.hidden || video.readyState < 2) return
       let seen
-      try { seen = detector.look(video) } catch (err) { console.error('[camera] check failed', err); return }
+      try { seen = detector.look(video) } catch (err) {
+        console.error('[camera] check failed', err)
+        setStatus('unavailable')
+        return
+      }
       const now = performance.now()
       const others = Math.max(seen.faces, seen.people)
       const present = {
@@ -46,12 +55,18 @@ export function useCameraChecks({ stream, report }) {
       for (const [type, condition] of Object.entries(conditions)) {
         if (condition.update(present[type], now)) {
           reportRef.current(type, type === 'multiple_faces' ? { people: others } : null)
+          flagRef.current?.(type, video)
         }
+      }
+      const looks = gazeTracker.update(seen.faces === 1 && seen.matrix ? headTurn(seen.matrix) : null, now)
+      if (looks) {
+        reportRef.current('looking_away', { times: looks })
+        flagRef.current?.('looking_away', video)
       }
       setStatus(Object.keys(present).find((type) => present[type]) ?? 'ok')
     }
 
-    createDetector()
+    createDetector({ gaze })
       .then((d) => {
         if (stopped) { d.close(); return }
         detector = d
@@ -65,6 +80,7 @@ export function useCameraChecks({ stream, report }) {
 
     // The camera was unplugged, switched off or taken over by another app
     const track = stream.getVideoTracks()[0]
+    if (isVirtualCamera(track?.label)) reportRef.current('virtual_camera', { camera: track.label })
     const onEnded = () => reportRef.current('camera_off', { reason: 'stopped' })
     let muteTimer = null
     const onMute = () => { muteTimer = setTimeout(() => reportRef.current('camera_off', { reason: 'no picture' }), 5000) }
@@ -83,7 +99,7 @@ export function useCameraChecks({ stream, report }) {
       video.srcObject = null
       detector?.close()
     }
-  }, [stream])
+  }, [stream, gaze])
 
   return status
 }

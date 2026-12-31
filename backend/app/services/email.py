@@ -103,6 +103,14 @@ def render_invite(session, interviewer_name: str, company: str | None, problem_c
         session.scheduled_at.strftime("%A, %d %B %Y at %H:%M UTC")
         if session.scheduled_at else "Any time — the timer starts when you click Begin"
     )
+    alone = session.mode == "unattended"
+    if session.available_until:
+        when += f". Begin before {session.available_until:%A, %d %B %Y at %H:%M} UTC"
+    kind = "technical interview that you take on your own" if alone else "live technical interview"
+    how = ("You'll solve coding problems in a browser-based editor, then answer a few short questions "
+           "about your own code. Nobody watches live; the hiring team reviews it afterwards.") if alone else \
+          "You'll solve coding problems in a browser-based editor while your interviewer follows along."
+    devices = "camera" if alone else "camera and microphone"
     e = html.escape
     name = session.candidate_name or "there"
 
@@ -132,8 +140,8 @@ def render_invite(session, interviewer_name: str, company: str | None, problem_c
   <tr><td style="padding:32px">
     <p style="margin:0 0 12px;font-size:16px;color:#111827">Hi {e(name)},</p>
     <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#374151">
-      {e(interviewer_name)} from {e(org)} has invited you to a live technical interview on InterviewLens.
-      You'll solve coding problems in a browser-based editor while your interviewer follows along.
+      {e(interviewer_name)} from {e(org)} has invited you to a {kind} on InterviewLens.
+      {how}
     </p>
     <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;border-top:1px solid #f3f4f6;border-bottom:1px solid #f3f4f6;margin-bottom:24px">{rows_html}</table>
     <p style="text-align:center;margin:0 0 24px">
@@ -142,7 +150,7 @@ def render_invite(session, interviewer_name: str, company: str | None, problem_c
     <p style="margin:0 0 8px;font-size:13px;font-weight:600;color:#111827">Before you start</p>
     <ul style="margin:0 0 20px;padding-left:18px;font-size:13px;line-height:1.7;color:#4b5563">
       <li>Use a recent Chrome, Edge or Firefox on a laptop or desktop.</li>
-      <li>Allow camera and microphone access — the session is proctored.</li>
+      <li>Allow {devices} access — the session is proctored.</li>
       <li>Stay in the interview tab; tab switches and pastes are recorded.</li>
     </ul>
     <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6">
@@ -156,10 +164,10 @@ def render_invite(session, interviewer_name: str, company: str | None, problem_c
 
     body_text = (
         f"Hi {name},\n\n"
-        f"{interviewer_name} from {org} has invited you to a live technical interview on InterviewLens.\n\n"
+        f"{interviewer_name} from {org} has invited you to a {kind} on InterviewLens.\n{how}\n\n"
         + "\n".join(f"{k}: {v}" for k, v in rows)
         + f"\n\nJoin: {link}\n\n"
-        "Use a recent desktop browser and allow camera/microphone access. "
+        f"Use a recent desktop browser and allow {devices} access. "
         "Tab switches and pastes are recorded during the session.\n"
     )
 
@@ -168,4 +176,25 @@ def render_invite(session, interviewer_name: str, company: str | None, problem_c
         subject=f"Your interview invitation: {session.title}",
         html=body_html,
         text=body_text,
+    )
+
+
+def render_finished(session, to: str, interviewer_name: str) -> RenderedEmail:
+    """Tells the interviewer an unattended interview is ready. No results in the email:
+    they belong behind the login, next to the evidence."""
+    link = f"{settings.FRONTEND_URL}/interviews/{session.id}"
+    candidate = session.candidate_name or "Your candidate"
+    e = html.escape
+    how = "submitted their answers" if session.submitted_at else "ran out of time without submitting"
+    return RenderedEmail(
+        to=to,
+        subject=f"Ready to review: {session.title}",
+        html=f"""<!doctype html>
+<html><body style="margin:0;padding:32px 12px;background:#f3f4f6;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
+<div style="max-width:560px;margin:auto;background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:32px;font-size:14px;line-height:1.6;color:#374151">
+  <p style="margin:0 0 12px;font-size:16px;color:#111827">Hi {e(interviewer_name)},</p>
+  <p style="margin:0 0 20px">{e(candidate)} {how} for <strong>{e(session.title)}</strong>. The interview is ready for you to review.</p>
+  <p style="margin:0"><a href="{e(link)}" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;font-weight:600;padding:12px 28px;border-radius:10px">Review the interview</a></p>
+</div></body></html>""",
+        text=f"Hi {interviewer_name},\n\n{candidate} {how} for {session.title}. Review it here: {link}\n",
     )

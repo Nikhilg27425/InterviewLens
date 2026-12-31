@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
@@ -10,7 +11,8 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.db.base import engine, Base
 from app.models.signal import ADD_SIGNAL_TYPES_SQL
-from app.api.routes import auth, problems, sessions, submissions, signals, analytics, execute, subscriptions, editlog, references, followups
+from app.api.routes import auth, problems, sessions, submissions, signals, analytics, execute, subscriptions, editlog, references, followups, ice, evidence, reviews, explanations
+from app.services import housekeeping
 from app.websocket.router import router as ws_router
 
 # Import all models so SQLAlchemy metadata is populated before create_all
@@ -24,7 +26,9 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(Base.metadata.create_all)
         # create_all never extends an existing enum
         await conn.execute(text(ADD_SIGNAL_TYPES_SQL))
+    upkeep = asyncio.create_task(housekeeping.run_forever())
     yield
+    upkeep.cancel()
     await engine.dispose()
 
 
@@ -58,6 +62,10 @@ app.include_router(signals.router,     prefix=API)
 app.include_router(analytics.router,   prefix=API)
 app.include_router(editlog.router,     prefix=API)
 app.include_router(followups.router,   prefix=API)
+app.include_router(ice.router,         prefix=API)
+app.include_router(evidence.router,    prefix=API)
+app.include_router(reviews.router,     prefix=API)
+app.include_router(explanations.router, prefix=API)
 app.include_router(execute.router,        prefix=API)   # Judge0 CORS proxy
 app.include_router(subscriptions.router, prefix=API)
 

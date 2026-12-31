@@ -1,5 +1,5 @@
 /**
- * useWebRTC — one-way camera and screen streams from candidate to interviewer, signaled
+ * useWebRTC — camera, microphone and screen from candidate to interviewer, signaled
  * over the interview WebSocket.
  *
  * Negotiation:
@@ -9,6 +9,9 @@
  *   - Every offer carries an `offer_id`; answers and ICE candidates echo it so
  *     messages from a superseded negotiation are ignored.
  *   - Remote ICE candidates are queued until the remote description is set.
+ *
+ * Audio goes both ways. The interviewer's side is silent until setTalking(true).
+ * Nothing is recorded.
  *
  * Usage:
  *   // Candidate (sender):
@@ -20,22 +23,39 @@
  *     useWebRTC({ role: 'interviewer', send, subscribe, connected })
  */
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { iceServersAPI } from '../services/api'
 
-const ICE_SERVERS = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-}
+// Used when the server's own list can't be loaded
+const DEFAULT_ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }]
+
+const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 
 const OFFER_DEBOUNCE_MS = 300
 
-export function useWebRTC({ role, send, subscribe, connected, screenStream = null }) {
+export function useWebRTC({ role, send, subscribe, connected: socketConnected, screenStream = null }) {
   const [localStream, setLocalStream]         = useState(null)
   const [remoteStream, setRemoteStream]       = useState(null)
   const [remoteScreen, setRemoteScreen]       = useState(null)
   const [connectionState, setConnectionState] = useState('new')
 
+  const [muted, setMutedState]                = useState(false)    // candidate's microphone
+  const [talkStream, setTalkStream]           = useState(null)     // interviewer's microphone, while on
+
+  // Negotiation waits for the server list; without it a strict network can't connect
+  const iceServersRef = useRef(null)
+  const [iceReady, setIceReady] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    iceServersAPI.get()
+      .then(({ data }) => data.ice_servers)
+      .catch(() => DEFAULT_ICE_SERVERS)
+      .then((servers) => { if (!cancelled) { iceServersRef.current = servers; setIceReady(true) } })
+    return () => { cancelled = true }
+  }, [])
+  const connected = socketConnected && iceReady
+
+  const talkRef        = useRef(null)
+  const audioSenderRef = useRef(null)   // interviewer's outgoing audio, silent until they talk
   const pcRef          = useRef(null)
   const offerIdRef     = useRef(null)
   const pendingIceRef  = useRef([])
@@ -58,7 +78,7 @@ export function useWebRTC({ role, send, subscribe, connected, screenStream = nul
 
   const createPeer = useCallback((offerId) => {
     closePeer()
-    const pc = new RTCPeerConnection(ICE_SERVERS)
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current ?? DEFAULT_ICE_SERVERS })
     pcRef.current = pc
     offerIdRef.current = offerId
 
@@ -94,6 +114,8 @@ export function useWebRTC({ role, send, subscribe, connected, screenStream = nul
       const offerId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const pc = createPeer(offerId)
       streams.forEach((stream) => stream.getTracks().forEach((track) => pc.addTrack(track, stream)))
+      // Without a microphone, still let the interviewer be heard
+      if (!localStreamRef.current?.getAudioTracks().length) pc.addTransceiver('audio', { direction: 'recvonly' })
       try {
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
@@ -107,13 +129,18 @@ export function useWebRTC({ role, send, subscribe, connected, screenStream = nul
     }, OFFER_DEBOUNCE_MS)
   }, [createPeer, send])
 
-  // ── Candidate: acquire camera ──
-  const startVideo = useCallback(async () => {
+  // ── Candidate: acquire camera and microphone ──
+  const startVideo = useCallback(async ({ audio = true, camera = true } = {}) => {
     if (localStreamRef.current) return localStreamRef.current
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-      audio: false,
-    })
+    if (!audio && !camera) return null
+    const video = camera && { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
+    let stream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: audio && MIC })
+    } catch (err) {
+      if (!audio || !camera) throw err
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false })   // no microphone
+    }
     localStreamRef.current = stream
     setLocalStream(stream)
     return stream
@@ -127,6 +154,29 @@ export function useWebRTC({ role, send, subscribe, connected, screenStream = nul
     closePeer()
     setConnectionState('closed')
   }, [closePeer])
+
+  /** Candidate: mute or unmute the microphone. */
+  const setMuted = useCallback((next) => {
+    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !next })
+    setMutedState(next)
+  }, [])
+
+  const stopTalking = useCallback(() => {
+    talkRef.current?.getTracks().forEach((t) => t.stop())
+    talkRef.current = null
+    setTalkStream(null)
+    audioSenderRef.current?.replaceTrack(null).catch(() => {})
+  }, [])
+
+  /** Interviewer: switch the microphone on or off. Throws if it isn't available. */
+  const setTalking = useCallback(async (on) => {
+    if (!on) { stopTalking(); return }
+    if (talkRef.current) return
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: MIC })
+    talkRef.current = mic
+    setTalkStream(mic)
+    await audioSenderRef.current?.replaceTrack(mic.getAudioTracks()[0])
+  }, [stopTalking])
 
   // Candidate offers once the socket is ready, and again when the camera or screen changes
   useEffect(() => {
@@ -158,11 +208,19 @@ export function useWebRTC({ role, send, subscribe, connected, screenStream = nul
           }
         } else {
           if (msg.type === 'webrtc_offer') {
+            if (!iceServersRef.current) return   // we ask for a new offer once ready
             const pc = createPeer(msg.offer_id)
             screenIdRef.current = msg.screen_stream_id ?? null
             if (!msg.screen_stream_id) setRemoteScreen(null)
             await pc.setRemoteDescription(new RTCSessionDescription(msg.offer))
             await flushPendingIce(pc)
+            // Open the way back now, so talking later needs no renegotiation
+            const back = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio')
+            audioSenderRef.current = back?.sender ?? null
+            if (back) {
+              back.direction = 'sendrecv'
+              await back.sender.replaceTrack(talkRef.current?.getAudioTracks()[0] ?? null)
+            }
             const answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
             send({ type: 'webrtc_answer', offer_id: msg.offer_id, answer: pc.localDescription.toJSON() })
@@ -193,8 +251,9 @@ export function useWebRTC({ role, send, subscribe, connected, screenStream = nul
   useEffect(() => () => {
     clearTimeout(offerTimerRef.current)
     localStreamRef.current?.getTracks().forEach((t) => t.stop())
+    talkRef.current?.getTracks().forEach((t) => t.stop())
     closePeer()
   }, [closePeer])
 
-  return { localStream, remoteStream, remoteScreen, connectionState, startVideo, stopVideo }
+  return { localStream, remoteStream, remoteScreen, connectionState, muted, setMuted, talkStream, setTalking, startVideo, stopVideo }
 }

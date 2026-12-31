@@ -28,5 +28,8 @@ class EditBatch(Base):
     # JSON list, see EditEvent in schemas/editlog.py; `t` is ms since the interview started
     events: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
 
+    # JSON: what the browser says about its own checks at this moment (see CheckStatus)
+    checks: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     made_at:     Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)   # server clock
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

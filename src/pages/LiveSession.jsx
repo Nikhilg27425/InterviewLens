@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Square, Clock, AlertTriangle, CheckCircle,
+  Square, Clock, Mic, MicOff, AlertTriangle, CheckCircle,
   Info, Send, Copy, Check, Play, Loader,
   ChevronDown, Activity, Wifi, WifiOff, Users,
 } from 'lucide-react'
@@ -11,7 +11,8 @@ import NewSessionModal from '../components/NewSessionModal'
 import InviteControls from '../components/InviteControls'
 import FollowUps from '../components/FollowUps'
 import StreamVideo from '../components/StreamVideo'
-import { FINDING_LABELS } from '../components/CodeReplay'
+import { LevelMeter, StreamAudio } from '../components/LiveAudio'
+import { labelFor } from '../components/findingLabels'
 import { useInterviewSocket } from '../hooks/useInterviewSocket'
 import { useWebRTC } from '../hooks/useWebRTC'
 import { sessionsAPI, signalsAPI } from '../services/api'
@@ -20,8 +21,8 @@ import { loadSessionProblems } from '../services/problems'
 const ACTIVITY_BUCKET_MS = 15000
 const ACTIVITY_BUCKETS = 20
 const MAX_SIGNALS = 30
+const CHECKS_STALE_MS = 45000   // heartbeats come every 10s
 
-const titleCase = (s = '') => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 const RISK_TO_CARD = { critical: 'alert', high: 'alert', medium: 'info', low: 'info', info: 'info' }
 
 function describeDetail(detail) {
@@ -35,20 +36,13 @@ function describeDetail(detail) {
   return Object.entries(d).map(([k, v]) => `${k}: ${v}`).join(', ')
 }
 
-const SIGNAL_TITLES = {
-  no_face:              'No face in view',
-  multiple_faces:       'Someone else in view',
-  phone_detected:       'Possible phone in view',
-  camera_off:           'Camera is off',
-  multiple_monitors:    'Extra monitor connected',
-  screen_share_stopped: 'Screen not shared',
-}
+const CAMERA_FLAGS = new Set(['no_face', 'multiple_faces', 'phone_detected', 'camera_off', 'looking_away'])
 
 const signalCard = ({ signal_type, risk_level, detail, timestamp }) => ({
   type: RISK_TO_CARD[risk_level] || 'info',
-  title: SIGNAL_TITLES[signal_type] ?? titleCase(signal_type),
+  title: labelFor(signal_type),
   time: (timestamp ? new Date(timestamp) : new Date()).toLocaleTimeString(),
-  desc: describeDetail(detail) || (SIGNAL_TITLES[signal_type] ? 'Check the video.' : `${titleCase(signal_type)} detected`),
+  desc: describeDetail(detail) || (CAMERA_FLAGS.has(signal_type) ? 'Check the video.' : ''),
 })
 
 function SignalCard({ type, title, time, desc }) {
@@ -140,6 +134,7 @@ function LiveSessionView({ sessionId }) {
   const activityCount = useRef(0)
   const [askAbout, setAskAbout]     = useState(null)   // latest finding not asked about yet
   const chatInputRef = useRef(null)
+  const [checks, setChecks]         = useState(null)   // what the candidate's browser last reported
 
   const problem = problems[problemIdx]
 
@@ -169,9 +164,14 @@ function LiveSessionView({ sessionId }) {
 
   // ── WebSocket + WebRTC ──
   const { connected, send, subscribe } = useInterviewSocket(sessionId)
-  const { remoteStream, remoteScreen, connectionState } = useWebRTC({
-    role: 'interviewer', send, subscribe, connected,
+  const { remoteStream, remoteScreen, connectionState, talkStream, setTalking } = useWebRTC({
+    role: 'interviewer', send, subscribe, connected: connected && !!session && session.mode !== 'unattended',
   })
+  const [micError, setMicError] = useState('')
+  const toggleMic = () => {
+    setMicError('')
+    setTalking(!talkStream).catch(() => setMicError('Your microphone isn’t available. Check the browser’s permission.'))
+  }
   const [bigScreen, setBigScreen] = useState(false)
   useEffect(() => { if (!remoteScreen) setBigScreen(false) }, [remoteScreen])
 
@@ -217,7 +217,8 @@ function LiveSessionView({ sessionId }) {
         const title = problemsRef.current.find((p) => String(p.id) === String(msg.problem_id))?.title || 'Problem'
         addCard({
           type: msg.is_accepted ? 'success' : 'alert',
-          title: `${msg.is_final ? 'Final submission' : 'Code run'}: ${msg.passed}/${msg.total} passed`,
+          title: msg.graded === false ? 'Final submission saved, not graded'
+            : `${msg.is_final ? 'Final submission' : 'Code run'}: ${msg.passed}/${msg.total} passed`,
           time: new Date().toLocaleTimeString(),
           desc: `${title} · ${msg.language}`,
         })
@@ -229,10 +230,13 @@ function LiveSessionView({ sessionId }) {
         setAskAbout({ detail, problemId: msg.problem_id, language: msg.language })
         return
       }
+      case 'checks':
+        setChecks({ camera: msg.camera, detector: msg.detector, screen: msg.screen, at: Date.now() })
+        return
       case 'finding':
         addCard({
           type: RISK_TO_CARD[msg.risk_level] || 'info',
-          title: FINDING_LABELS[msg.finding] ?? titleCase(msg.finding),
+          title: labelFor(msg.finding),
           time: new Date().toLocaleTimeString(),
           desc: msg.detail,
         })
@@ -291,6 +295,7 @@ function LiveSessionView({ sessionId }) {
   const startedAt = session?.started_at ? new Date(session.started_at).getTime() : null
   const timeLeft = startedAt ? Math.max(0, Math.round(totalSeconds - (now - startedAt) / 1000)) : totalSeconds
   const isLive = session?.status === 'active'
+  const uses = (check) => !session?.disabled_checks?.includes(check)
   const isOver = session?.status === 'completed' || session?.status === 'cancelled'
 
   const fmt = (s) => {
@@ -437,6 +442,11 @@ function LiveSessionView({ sessionId }) {
         </div>
       </div>
 
+      {session.mode === 'unattended' && !isOver && (
+        <p className="bg-blue-50 border-b border-blue-100 text-blue-900 text-sm px-5 py-2">
+          This candidate is taking the interview on their own. There is no live video or sound; you’ll get an email when it’s ready to review.
+        </p>
+      )}
       {bigScreen && remoteScreen && (
         <div role="dialog" aria-label="Shared screen" className="fixed inset-0 z-50 bg-black/90 flex flex-col p-4" onClick={() => setBigScreen(false)}>
           <button type="button" autoFocus onKeyDown={(e) => e.key === 'Escape' && setBigScreen(false)}
@@ -512,14 +522,33 @@ function LiveSessionView({ sessionId }) {
             ) : (
               <div className="w-full aspect-video flex items-center justify-center bg-gray-700">
                 <div className="text-center px-2">
-                  {!isOver && <div className="w-8 h-8 border-4 border-gray-500 border-t-gray-300 rounded-full animate-spin mx-auto mb-2" />}
+                  {!isOver && session.mode !== 'unattended' && <div className="w-8 h-8 border-4 border-gray-500 border-t-gray-300 rounded-full animate-spin mx-auto mb-2" />}
                   <p className="text-white text-xs">
-                    {isOver ? 'Session ended' : candidateOnline ? 'Connecting video…' : 'Waiting for candidate…'}
+                    {isOver ? 'Session ended' : session.mode === 'unattended' ? 'No live video' : candidateOnline ? 'Connecting video…' : 'Waiting for candidate…'}
                   </p>
                 </div>
               </div>
             )}
           </div>
+
+          {/* Sound */}
+          {remoteStream && !isOver && (
+            <div className="p-3 border-b border-gray-100 space-y-2 text-xs">
+              <div className="flex items-center justify-between text-gray-600">
+                <span>Candidate</span>
+                {remoteStream.getAudioTracks().length
+                  ? <LevelMeter stream={remoteStream} label="Candidate’s sound level" />
+                  : <span className="text-red-600 font-semibold">No microphone</span>}
+              </div>
+              <StreamAudio stream={remoteStream} />
+              <button type="button" onClick={toggleMic} aria-pressed={!!talkStream}
+                className={`w-full flex items-center justify-center gap-1.5 font-semibold rounded-lg px-2 py-1.5 ${talkStream ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'border border-gray-200 text-gray-700 hover:bg-gray-50'}`}>
+                {talkStream ? <Mic size={13} /> : <MicOff size={13} />}
+                {talkStream ? 'They can hear you' : 'Talk to the candidate'}
+              </button>
+              {micError && <p className="text-red-600">{micError}</p>}
+            </div>
+          )}
 
           {/* Shared screen */}
           {!isOver && (
@@ -531,6 +560,26 @@ function LiveSessionView({ sessionId }) {
             ) : (
               <p className="text-xs text-gray-500 bg-gray-50 px-3 py-2">Screen not shared</p>
             )
+          )}
+
+          {/* Are the checks themselves working? */}
+          {!isOver && isLive && (
+            <ul className="p-3 border-t border-gray-100 space-y-1 text-xs">
+              {(!checks || now - checks.at > CHECKS_STALE_MS
+                ? [['Recording', false, checks ? 'no signal' : 'waiting']]
+                : [
+                    ['Recording', true],
+                    uses('camera') && ['Camera', checks.camera],
+                    uses('camera') && ['Face and phone check', checks.detector === 'ok', checks.detector === 'loading' ? 'loading' : 'not working'],
+                    uses('screen') && (session.mode !== 'unattended' || session.consented_at) && ['Screen share', checks.screen],
+                  ].filter(Boolean)
+              ).map(([label, ok, problem]) => (
+                <li key={label} className="flex items-center justify-between">
+                  <span className="text-gray-600">{label}</span>
+                  <span className={ok ? 'text-emerald-600 font-semibold' : 'text-red-600 font-semibold'}>{ok ? 'On' : problem ?? 'Off'}</span>
+                </li>
+              ))}
+            </ul>
           )}
 
           {/* Engagement */}

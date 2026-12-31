@@ -17,13 +17,14 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.review import FindingReview
 from app.models.session import InterviewSession
 from app.models.signal import ProctoringSignal
 from app.models.similarity import SimilarityReport
 from app.models.snapshot import CodeSnapshot
 from app.models.submission import Submission
 from app.services.editlog import Finding, analyse_session
-from app.services.session_rules import deadline
+from app.services.session_rules import deadline, unused_checks
 
 RISK_WEIGHTS = {
     "critical": 40,
@@ -44,13 +45,22 @@ CATEGORIES = {
     "clipboard_copy": "minor", "right_click": "minor",
     "devtools_open": "devtools",
     "multiple_faces": "camera", "no_face": "camera", "phone_detected": "camera", "camera_off": "camera",
+    "virtual_camera": "minor", "looking_away": "attention",
     "multiple_monitors": "screen", "screen_share_stopped": "screen",
     "code_similarity": "similarity",
     # Findings from the edit log (services/editlog.py)
     "external_paste": "paste", "bulk_insert": "paste", "rapid_typing": "paste",
     "linear_typing": "process", "absence_then_solution": "process",
     "submission_mismatch": "tampering", "unexpected_text": "tampering",
-    "monitoring_gap": "monitoring",
+    "opened_twice": "tampering",
+    "monitoring_gap": "monitoring", "missing_batches": "monitoring", "detector_off": "monitoring",
+    "camera_check_off": "camera", "screen_check_off": "screen",
+}
+# Which signals each optional check produces
+SIGNALS_OF_CHECK = {
+    "camera": ("no_face", "multiple_faces", "phone_detected", "camera_off", "virtual_camera"),
+    "gaze":   ("looking_away",),
+    "screen": ("screen_share_stopped", "multiple_monitors"),
 }
 # The edit log sees these too and can tell the candidate's own code from outside text
 SUPERSEDED_BY_EDIT_LOG = {"clipboard_paste", "large_paste", "rapid_code_gain"}
@@ -58,7 +68,7 @@ SUPERSEDED_BY_EDIT_LOG = {"clipboard_paste", "large_paste", "rapid_code_gain"}
 # can't outweigh strong evidence.
 CATEGORY_CAPS = {
     "minor": 5, "devtools": 25, "focus": 40, "camera": 40, "screen": 25, "similarity": 40, "paste": 75,
-    "process": 35, "tampering": 40, "monitoring": 20,
+    "attention": 8, "process": 35, "tampering": 40, "monitoring": 20,
 }
 
 SIMILARITY_WEIGHT = 0.4
@@ -219,6 +229,8 @@ async def monitored_until(db: AsyncSession, session: InterviewSession) -> dateti
     end = min(datetime.now(timezone.utc), deadline(session))
     if session.ended_at:
         end = min(end, session.ended_at)
+    if session.mode == "unattended" and session.submitted_at:
+        return min(end, session.submitted_at)
     submitted = (await db.execute(
         select(Submission.submitted_at, Submission.is_final)
         .where(Submission.session_id == session.id)
@@ -233,6 +245,7 @@ async def monitored_until(db: AsyncSession, session: InterviewSession) -> dateti
 class SessionScore:
     scores:         AnalyticsScore
     findings:       list[Finding]    # from the edit log
+    signals:        list[ProctoringSignal]   # the ones that count, see SUPERSEDED_BY_EDIT_LOG
     signal_count:   int
     snapshot_count: int
 
@@ -245,16 +258,20 @@ async def score_session(db: AsyncSession, session: InterviewSession) -> SessionS
     signals = (await db.execute(
         select(ProctoringSignal).where(ProctoringSignal.session_id == session.id)
     )).scalars().all()
-    flagged = (await db.execute(
-        select(SimilarityReport.overall_score).where(
+    explained = set((await db.execute(select(FindingReview.key).where(
+        FindingReview.session_id == session.id, FindingReview.verdict == "explained",
+    ))).scalars())
+    similar = (await db.execute(
+        select(SimilarityReport.problem_id, SimilarityReport.language, SimilarityReport.overall_score).where(
             SimilarityReport.session_id == session.id,
             SimilarityReport.is_flagged.is_(True),
             genuine_reports(),
         )
-    )).scalars().all()
+    )).all()
 
     coverage = 0.0
-    evidence = signal_dicts(signals)
+    unused = {t for check in unused_checks(session) for t in SIGNALS_OF_CHECK.get(check, ())}
+    counted = [s for s in signals if s.signal_type.value not in unused]
     findings: list[Finding] = []
     if session.started_at:
         end = await monitored_until(db, session)
@@ -267,13 +284,15 @@ async def score_session(db: AsyncSession, session: InterviewSession) -> SessionS
             coverage = min(coverage, log.coverage)
             findings = log.findings
             if log.events:
-                evidence = [s for s in evidence if s["signal_type"] not in SUPERSEDED_BY_EDIT_LOG]
-            evidence += [finding_signal(f) for f in findings]
+                counted = [s for s in counted if s.signal_type.value not in SUPERSEDED_BY_EDIT_LOG]
 
     scores = compute_scores(
         snapshots=[{"keystroke_rate": s.keystroke_rate} for s in snaps],
-        signals=evidence,
-        similarity_scores=list(flagged),
+        # What an interviewer marked "explained" no longer counts
+        signals=signal_dicts(s for s in counted if f"signal:{s.signal_type.value}" not in explained)
+                + [finding_signal(f) for f in findings if f.key not in explained],
+        similarity_scores=[s.overall_score for s in similar
+                           if f"similarity:{s.problem_id}:{s.language}" not in explained],
         coverage=coverage,
     )
-    return SessionScore(scores, findings, len(signals), len(snaps))
+    return SessionScore(scores, findings, counted, len(signals), len(snaps))

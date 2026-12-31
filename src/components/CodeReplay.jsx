@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle, Loader, Pause, Play, ShieldAlert, Video } from 'lucide-react'
 import { editLogAPI } from '../services/api'
 import { applyEdit } from '../hooks/editDiff'
+import { labelFor } from './findingLabels'
 
 const SPEEDS = [1, 4, 16]
 const TICK_MS = 100
@@ -14,17 +15,6 @@ const IDLE_SKIP_MS = 3000   // pauses longer than this are cut short during play
 const fmt = (ms) => {
   const s = Math.floor(ms / 1000)
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
-}
-
-export const FINDING_LABELS = {
-  external_paste:        'Pasted from outside',
-  bulk_insert:           'Code appeared at once',
-  rapid_typing:          'Unusually fast typing',
-  linear_typing:         'Typed without corrections',
-  absence_then_solution: 'Away, then a solution',
-  submission_mismatch:   'Submission doesn’t match recording',
-  unexpected_text:       'Unrecorded code',
-  monitoring_gap:        'Gap in the recording',
 }
 
 /** Index of the last event at or before `t`, or -1. */
@@ -208,7 +198,7 @@ export default function CodeReplay({ sessionId, problemTitle }) {
                   ? <AlertTriangle size={15} className="text-red-500 mt-0.5 flex-shrink-0" />
                   : <ShieldAlert size={15} className="text-orange-500 mt-0.5 flex-shrink-0" />}
                 <span className="flex-1 min-w-0">
-                  <span className="block text-sm font-semibold text-gray-900">{FINDING_LABELS[f.type] ?? f.type}</span>
+                  <span className="block text-sm font-semibold text-gray-900">{labelFor(f.type)}</span>
                   <span className="block text-xs text-gray-500">{f.detail}{f.problem_id && ` · ${problemTitle(f.problem_id)}, ${f.language}`}</span>
                 </span>
                 <span className="text-xs text-gray-400 font-mono">{fmt(f.t)}</span>

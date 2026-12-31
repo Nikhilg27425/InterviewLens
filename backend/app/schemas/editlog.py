@@ -21,12 +21,20 @@ class EditEvent(BaseModel):
     src: str | None = Field(default=None, max_length=20)   # the browser's word for how it happened
 
 
+class CheckStatus(BaseModel):
+    """The browser's own report. It can be forged, but silence and failures show up."""
+    camera:   bool                    # a live camera picture
+    detector: Literal["ok", "loading", "unavailable", "off"]
+    screen:   bool                    # the screen is being shared
+
+
 class EditBatchIn(BaseModel):
     stream: str = Field(min_length=8, max_length=64)
     seq: int = Field(ge=1, le=10_000_000)
     # Same browser clock as the events; only differences between them are used
     made: float = Field(ge=0)
     sent: float = Field(ge=0)
+    checks: CheckStatus | None = None
     events: list[EditEvent] = Field(default=[], max_length=5000)
 
     @field_validator("stream")

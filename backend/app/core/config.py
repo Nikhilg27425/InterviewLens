@@ -39,6 +39,17 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = "InterviewLens <no-reply@interviewlens.local>"
     EMAIL_OUTBOX_DIR: str = "outbox"
 
+    # Photos behind flags and identity photos are deleted after this many days
+    EVIDENCE_DAYS: int = 30
+
+    # TURN server (optional): relays live video and audio when a strict network blocks a
+    # direct connection. Use TURN_SECRET with coturn's use-auth-secret, or the fixed
+    # username and credential a hosted provider gives you.
+    TURN_URLS: str = ""          # comma-separated, e.g. turns:turn.example.com:443?transport=tcp
+    TURN_SECRET: str = ""
+    TURN_USERNAME: str = ""
+    TURN_CREDENTIAL: str = ""
+
     # Claude API (optional). Without a key, AI answers are unavailable and follow-up
     # questions come from built-in templates.
     ANTHROPIC_API_KEY: str = ""

@@ -26,7 +26,7 @@ const BATCH_INTERVAL_MS = 5000
 const LARGE_PASTE_THRESHOLD = 50
 const squash = (s) => s.replace(/\s+/g, ' ').trim()
 
-export function useProctoring({ sessionId, elapsedSeconds, ws = null, enabled = true }) {
+export function useProctoring({ sessionId, elapsedSeconds, ws = null, enabled = true, monitors = true }) {
   const [signals, setSignals] = useState([])
   const bufferRef = useRef([])
   const flushTimer = useRef(null)
@@ -180,7 +180,7 @@ export function useProctoring({ sessionId, elapsedSeconds, ws = null, enabled = 
 
   // ── Extra monitors ──
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !monitors) return
     let had = false
     const check = () => {
       const extra = hasExtraMonitor() === true
@@ -190,7 +190,7 @@ export function useProctoring({ sessionId, elapsedSeconds, ws = null, enabled = 
     check()
     const timer = setInterval(check, 10000)   // not every browser fires screen 'change'
     return () => clearInterval(timer)
-  }, [enabled, push])
+  }, [enabled, monitors, push])
 
   return { signals, flush, report: push }
 }

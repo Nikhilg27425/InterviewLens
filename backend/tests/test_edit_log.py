@@ -184,7 +184,7 @@ def test_gap_in_the_recording():
     t.type("a = 1\n")
     t.t += 600_000
     result = t.analyse(drop=lambda b: 10 < b.seq <= 90)
-    assert [f.type for f in result.findings] == ["monitoring_gap", "monitoring_gap"]   # silence + missing numbers
+    assert [f.type for f in result.findings] == ["monitoring_gap", "missing_batches"]
     assert result.coverage < 0.5
 
 
@@ -218,3 +218,56 @@ def test_order_within_a_stream_survives_network_jitter():
     result = analyse(batches, {}, runs, START, START + timedelta(seconds=10))
     assert [e["t"] for e in result.events] == [0, 900, 900]
     assert result.findings == []
+
+
+# ── Checks that weren't running ───────────────────────────────────────────────
+
+OK = {"camera": True, "detector": "ok", "screen": True}
+
+
+def checked(states, stream="s", offset=0, step=10):
+    """One heartbeat every `step` seconds, each reporting a state."""
+    return [Batch(stream, i + 1, START + timedelta(seconds=offset + step * (i + 1)), [], c) for i, c in enumerate(states)]
+
+
+def check_findings(batches, seconds):
+    found = analyse(batches, {}, [], START, START + timedelta(seconds=seconds)).findings
+    return [(f.type, f.risk_level, f.detail) for f in found]
+
+
+def test_working_checks_are_not_mentioned():
+    assert check_findings(checked([OK] * 30), 305) == []
+
+
+def test_short_interruptions_are_ignored():
+    states = [OK] * 10 + [{**OK, "camera": False}] * 5 + [OK] * 10
+    assert check_findings(checked(states), 255) == []
+
+
+def test_each_failed_check_is_reported_with_its_duration():
+    states = [OK] * 5 + [{**OK, "screen": False}] * 12 + [{**OK, "detector": "unavailable"}] * 12 + [OK] * 5
+    assert check_findings(checked(states), 345) == [
+        ("screen_check_off", "medium", "The screen wasn't shared for 2m 00s"),
+        ("detector_off", "low", "Face and phone detection wasn't working for 2m 00s"),
+    ]
+
+
+def test_detection_is_not_blamed_when_the_camera_is_off():
+    states = [{"camera": False, "detector": "loading", "screen": True}] * 12
+    assert [t for t, _, _ in check_findings(checked(states), 125)] == ["camera_check_off"]
+
+
+def test_a_recording_gap_is_not_counted_again_as_a_failed_check():
+    batches = checked([{**OK, "camera": False}]) + [Batch("s", 2, START + timedelta(seconds=900), [], OK)]
+    assert [t for t, _, _ in check_findings(batches, 905)] == ["monitoring_gap", "camera_check_off"]
+    assert "1m 30s" in check_findings(batches, 905)[1][2]
+
+
+def test_open_in_two_places():
+    both = checked([OK] * 20) + checked([OK] * 10, stream="t", offset=60)
+    assert [t for t, _, _ in check_findings(both, 205)] == ["opened_twice"]
+
+
+def test_a_reload_is_not_two_places():
+    reloaded = checked([OK] * 10) + checked([OK] * 10, stream="t", offset=95)
+    assert check_findings(reloaded, 200) == []
