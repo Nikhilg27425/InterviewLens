@@ -1,38 +1,40 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 
 import { AuthProvider } from './contexts/AuthContext'
 import { SubscriptionProvider } from './contexts/SubscriptionContext'
 import ProtectedRoute from './components/ProtectedRoute'
 import AppLayout from './components/AppLayout'
+import Loading from './components/Loading'
 
 // ── Interviewer pages ──────────────────────────────────────────────────────
-import LandingPage from './pages/LandingPage'
-import LoginPage from './pages/LoginPage'
-import OAuthCallback from './pages/OAuthCallback'
-import Dashboard from './pages/Dashboard'
-import Interviews from './pages/Interviews'
-import InterviewDetails from './pages/InterviewDetails'
-import LiveSession from './pages/LiveSession'
-import CodeAnalysis from './pages/CodeAnalysis'
-import Insights from './pages/Insights'
-import Problems from './pages/Problems'
-import ProblemEditor from './pages/ProblemEditor'
-import Settings from './pages/Settings'
-import Help from './pages/Help'
-import Billing from './pages/Billing'
+const LandingPage = lazy(() => import('./pages/LandingPage'))
+const LoginPage = lazy(() => import('./pages/LoginPage'))
+const OAuthCallback = lazy(() => import('./pages/OAuthCallback'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Interviews = lazy(() => import('./pages/Interviews'))
+const InterviewDetails = lazy(() => import('./pages/InterviewDetails'))
+const LiveSession = lazy(() => import('./pages/LiveSession'))
+const CodeAnalysis = lazy(() => import('./pages/CodeAnalysis'))
+const Insights = lazy(() => import('./pages/Insights'))
+const Problems = lazy(() => import('./pages/Problems'))
+const ProblemEditor = lazy(() => import('./pages/ProblemEditor'))
+const Settings = lazy(() => import('./pages/Settings'))
+const Help = lazy(() => import('./pages/Help'))
+const Billing = lazy(() => import('./pages/Billing'))
 
 // ── Candidate pages ────────────────────────────────────────────────────────
-import CandidateLogin from './pages/candidate/CandidateLogin'
-import CandidateWaitingRoom from './pages/candidate/CandidateWaitingRoom'
-import CandidateInterviewPage from './pages/candidate/CandidateInterviewPage'
-import CandidateSubmitted from './pages/candidate/CandidateSubmitted'
-import CandidateExplain from './pages/candidate/CandidateExplain'
+const CandidateLogin = lazy(() => import('./pages/candidate/CandidateLogin'))
+const CandidateWaitingRoom = lazy(() => import('./pages/candidate/CandidateWaitingRoom'))
+const CandidateInterviewPage = lazy(() => import('./pages/candidate/CandidateInterviewPage'))
+const CandidateSubmitted = lazy(() => import('./pages/candidate/CandidateSubmitted'))
+const CandidateExplain = lazy(() => import('./pages/candidate/CandidateExplain'))
 
 export default function App() {
   return (
     <AuthProvider>
       <SubscriptionProvider>
+        <Suspense fallback={<Loading />}>
         <Routes>
           {/* ── Public / marketing ── */}
           <Route path="/" element={<LandingPage />} />
@@ -71,6 +73,7 @@ export default function App() {
           {/* ── Fallback ── */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </SubscriptionProvider>
     </AuthProvider>
   )
