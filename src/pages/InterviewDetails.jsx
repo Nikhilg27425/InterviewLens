@@ -1,166 +1,220 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import {
-  Play, Code2, AlertTriangle, CheckCircle, ShieldAlert, Clock,
-  Loader, XCircle, Info, Save, ChevronDown, ChevronUp,
-} from 'lucide-react'
-import {
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-} from 'recharts'
-import { sessionsAPI, analyticsAPI, signalsAPI, submissionsAPI } from '../services/api'
-import { loadSessionProblems } from '../services/problems'
+import EvidencePhoto from '../components/EvidencePhoto'
 import InviteControls from '../components/InviteControls'
-import CodeReplay from '../components/CodeReplay'
-import ReviewPanel from '../components/ReviewPanel'
+import Loading from '../components/Loading'
+import MarkedCode, { highlight } from '../components/MarkedCode'
+import ReplayBar, { useReplay } from '../components/ReplayBar'
 import { labelFor } from '../components/findingLabels'
+import { analyticsAPI, apiErrorMessage, editLogAPI, reviewsAPI, sessionsAPI, submissionsAPI } from '../services/api'
+import { createPlayer, documentFor, formatTime, given, lastIndexAt, lineAt, linesOf, problemAt } from '../services/authorship'
+import { loadSessionProblems } from '../services/problems'
 
-const tabs = ['Evaluation', 'Review', 'Code Replay', 'Submissions', 'Similarity Analysis']
+const isHigh = (item) => ['high', 'critical'].includes(item.risk_level)
+const needsDecision = (item) => !item.verdict && !['low', 'info'].includes(item.risk_level)
+const VERDICTS = { concern: 'You marked it a concern', explained: 'You marked it explained' }
 
-const titleCase = (s = '') => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-const fmtElapsed = (s) =>
-  s == null ? '—' : `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+const Risk = ({ item }) => (isHigh(item) ? <span className="text-risk font-medium">high</span> : item.risk_level)
 
-const SOURCE_LABELS = { past_submission: 'earlier candidate: ' }
-
-const RISK_STYLE = {
-  critical: { box: 'border-red-200 bg-red-50',       text: 'text-red-600',    Icon: AlertTriangle },
-  high:     { box: 'border-red-100 bg-red-50',       text: 'text-red-600',    Icon: AlertTriangle },
-  medium:   { box: 'border-orange-100 bg-orange-50', text: 'text-orange-500', Icon: ShieldAlert },
-  low:      { box: 'border-blue-100 bg-blue-50',     text: 'text-blue-600',   Icon: Info },
-  info:     { box: 'border-gray-100 bg-gray-50',     text: 'text-gray-500',   Icon: Info },
+/** Signal details are JSON; findings are already sentences. */
+function describe(item) {
+  if (item.source !== 'signal') return item.detail && `${item.detail.replace(/\.$/, '')}.`
+  return item.count > 1 ? `This happened ${item.count} times.` : 'This happened once.'
 }
 
-const STATUS_BADGE = {
-  active:    'bg-green-100 text-green-700',
-  waiting:   'bg-amber-100 text-amber-700',
-  scheduled: 'bg-gray-100 text-gray-600',
-  completed: 'bg-blue-100 text-blue-700',
-  cancelled: 'bg-red-100 text-red-600',
-}
-
-function describeDetail(detail) {
-  if (!detail) return null
-  try {
-    const d = JSON.parse(detail)
-    if (d && typeof d === 'object') {
-      if (d.length != null) return `${d.length} characters${d.preview ? `: “${d.preview}…”` : ''}`
-      return Object.entries(d).map(([k, v]) => `${k}: ${v}`).join(', ')
-    }
-    return String(d)
-  } catch {
-    return detail
-  }
-}
-
-function SignalCard({ signal }) {
-  const style = RISK_STYLE[signal.risk_level] || RISK_STYLE.info
-  const { Icon } = style
+function Finding({ item, selected, onSelect }) {
+  const facts = [item.t != null && formatTime(item.t), item.count > 1 && `${item.count} times`, item.source === 'similarity' && item.detail?.match(/^\d+% similar/)?.[0]].filter(Boolean).join(', ')
   return (
-    <div className={`rounded-xl border p-3 ${style.box}`}>
-      <div className="flex items-start gap-2">
-        <Icon size={14} className={`${style.text} flex-shrink-0 mt-0.5`} />
-        <div className="flex-1 min-w-0">
-          <p className={`text-[10px] font-bold tracking-wide uppercase ${style.text}`}>{signal.risk_level} risk</p>
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-sm font-semibold text-gray-900">{labelFor(signal.signal_type)}</p>
-            <span className="text-xs text-gray-400 flex-shrink-0">{fmtElapsed(signal.elapsed_seconds)}</span>
+    <button type="button" onClick={onSelect} aria-pressed={selected}
+      className={`block w-[264px] max-w-full -ml-3 px-3 pt-1.5 pb-2 rounded-lg text-left text-sm leading-[21px] hover:bg-hover ${selected ? 'bg-hover' : ''}`}>
+      <span className="block font-medium">{labelFor(item.type)}</span>
+      <span className="block text-muted">{facts}{facts && ', '}<Risk item={item} /></span>
+      <span className={`block ${item.verdict ? 'text-muted' : ''}`}>{VERDICTS[item.verdict] ?? (needsDecision(item) ? 'Needs your decision' : 'For information')}</span>
+    </button>
+  )
+}
+
+/** The selected finding: what was seen, the pictures, and the interviewer's decision. */
+function Inspector({ item, problem, sessionId, onDecide, onWatch }) {
+  const [note, setNote] = useState(item.note ?? '')
+  const [busy, setBusy] = useState(false)
+  const decide = async (verdict) => {
+    setBusy(true)
+    await onDecide(item.key, verdict, note.trim() || null)
+    setBusy(false)
+  }
+  return (
+    <section aria-label="Selected finding">
+      <h2 className="h2">{labelFor(item.type)}</h2>
+      <p className="mt-1 text-base text-muted">{describe(item)}{problem && ` ${problem}, ${item.language}.`}</p>
+      {item.evidence.length > 0 && (
+        <>
+          <div className="flex flex-wrap gap-2 mt-3.5">
+            {item.evidence.map((e) => (
+              <EvidencePhoto key={e.id} id={e.id} className="w-[calc(50%-4px)]"
+                label={`${e.kind === 'screen' ? 'Screen' : 'Camera'}${e.elapsed_seconds != null ? `, ${formatTime(e.elapsed_seconds * 1000)}` : ''}`} />
+            ))}
           </div>
-          {signal.detail && (
-            <p className="text-xs text-gray-500 mt-0.5 leading-relaxed line-clamp-2">{describeDetail(signal.detail)}</p>
-          )}
+          <p className="text-xs text-muted mt-1">Saved pictures are deleted after 30 days.</p>
+        </>
+      )}
+      {onWatch && <button type="button" onClick={onWatch} className="link link-blue mt-1">Watch this moment</button>}
+      {item.source === 'similarity' && <Link to={`/code-analysis?session=${sessionId}`} className="link link-blue mt-1">Compare the code</Link>}
+      <label className="block mt-2.5 text-sm font-medium">
+        Your note
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" maxLength={2000} className="field mt-1.5 font-normal"
+          onBlur={() => { if (item.verdict && note.trim() !== (item.note ?? '')) decide(item.verdict) }} />
+      </label>
+      <div className="flex gap-1.5 mt-2.5">
+        {[['concern', 'Concern'], ['explained', 'Explained']].map(([value, text]) => (
+          <button key={value} type="button" disabled={busy} aria-pressed={item.verdict === value} className="btn btn-soft"
+            onClick={() => decide(item.verdict === value ? null : value)}>{text}</button>
+        ))}
+      </div>
+      <p className="text-xs text-muted mt-2.5">Explained findings stop counting. These can all have honest explanations.</p>
+    </section>
+  )
+}
+
+function Identity({ identity, name, onDecide }) {
+  if (!identity.asked && !identity.face) return null
+  if (!identity.face && !identity.verdict) {
+    return <p className="text-base text-muted">{name} didn’t take identity photos. You can check who they are on the call instead.</p>
+  }
+  return (
+    <section className="flex flex-wrap gap-x-7 gap-y-4">
+      <div className="flex gap-2">
+        {identity.face && <EvidencePhoto id={identity.face} label={name} />}
+        {identity.id_document
+          ? <EvidencePhoto id={identity.id_document} label="ID photo" />
+          : <div className="w-[178px] aspect-video bg-slot text-sm flex items-center justify-center">ID photo deleted</div>}
+      </div>
+      <div className="flex-1 min-w-[260px] -mt-1">
+        <h2 className="h2">Is this the right person?</h2>
+        <p className="text-sm text-muted mt-1 mb-3">Compare the photos yourself. The ID photo is deleted once you confirm a match.</p>
+        <div className="flex gap-1.5">
+          {[['match', 'Matches'], ['mismatch', 'Doesn’t match']].map(([value, text]) => (
+            <button key={value} type="button" aria-pressed={identity.verdict === value} className="btn btn-soft"
+              onClick={() => onDecide(identity.verdict === value ? null : value)}>{text}</button>
+          ))}
         </div>
       </div>
+    </section>
+  )
+}
+
+function Answer({ answer, name }) {
+  return (
+    <div>
+      <p className="text-lg font-semibold">{answer.question}</p>
+      <p className="text-base mt-1 whitespace-pre-wrap">
+        <span className="font-semibold">{name}</span> {answer.answer ?? <span className="text-muted">didn’t answer.</span>}
+      </p>
+      <p className="text-sm text-muted mt-1">
+        A good answer: {answer.listen_for}{answer.seconds != null && ` Took ${answer.seconds} seconds.`}
+        {answer.pasted && <span className="text-risk"> Includes pasted text.</span>}
+      </p>
     </div>
   )
 }
 
-function ScoreTile({ label, value, color, hint }) {
-  const colors = {
-    blue: 'text-blue-600 bg-blue-50',
-    green: 'text-green-600 bg-green-50',
-    purple: 'text-purple-600 bg-purple-50',
-    orange: 'text-orange-500 bg-orange-50',
+function Runs({ submissions, titleOf }) {
+  return (
+    <details className="group">
+      <summary className="link cursor-pointer list-none">{submissions.length === 1 ? 'See the code run' : `See all ${submissions.length} code runs`}</summary>
+      <ul className="mt-2">
+        {submissions.map((s) => (
+          <li key={s.id}>
+            <details>
+              <summary className="flex flex-wrap items-center gap-x-4 min-h-[44px] cursor-pointer text-base">
+                <span className="font-medium">{titleOf(s.problem_id)}{s.is_final && ', final'}</span>
+                <span className="text-muted">{s.language}, {new Date(s.submitted_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                <span className="ml-auto">{s.graded ? `${s.passed_cases} of ${s.total_cases} passed` : 'Not graded'}</span>
+              </summary>
+              <pre className="font-mono text-sm overflow-x-auto max-h-80 py-3 pl-4">{s.source_code.split('\n').map((l, i) => <div key={i}>{highlight(l, s.language)}{!l && ' '}</div>)}</pre>
+            </details>
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
+function Evaluation({ session, onSaved }) {
+  const [score, setScore] = useState(session.final_score ?? '')
+  const [notes, setNotes] = useState(session.notes || '')
+  const [state, setState] = useState('')   // saving | saved | error
+  const save = async (e) => {
+    e.preventDefault()
+    setState('saving')
+    try {
+      const value = score === '' ? null : Math.max(0, Math.min(100, Number(score)))
+      const { data } = await sessionsAPI.update(session.id, { final_score: value, notes })
+      onSaved(data)
+      setScore(data.final_score ?? '')
+      setState('saved')
+      setTimeout(() => setState(''), 2000)
+    } catch { setState('error') }
   }
   return (
-    <div className={`rounded-xl px-4 py-3 ${colors[color]}`}>
-      <p className="text-xs font-medium text-gray-500 mb-1">{label}</p>
-      <p className="font-bold text-lg">{value}</p>
-      {hint && <p className="text-[11px] text-gray-500 mt-0.5">{hint}</p>}
-    </div>
-  )
-}
-
-function SubmissionRow({ sub, problemTitle }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="border border-gray-100 rounded-xl overflow-hidden">
-      <button onClick={() => setOpen((o) => !o)} className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-gray-50">
-        {sub.is_accepted
-          ? <CheckCircle size={15} className="text-emerald-500 flex-shrink-0" />
-          : <XCircle size={15} className="text-red-500 flex-shrink-0" />}
-        <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold text-gray-900 truncate">
-            {problemTitle}
-            {sub.is_final && <span className="ml-2 text-[10px] font-bold uppercase bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">Final</span>}
-          </p>
-          <p className="text-xs text-gray-400">
-            {sub.language} · {new Date(sub.submitted_at).toLocaleTimeString()}
-            {sub.avg_runtime_ms != null && ` · ${Math.round(sub.avg_runtime_ms)}ms avg`}
-          </p>
-        </div>
-        <span className={`text-sm font-bold ${sub.is_accepted ? 'text-emerald-600' : 'text-gray-700'}`}>
-          {sub.graded ? `${sub.passed_cases}/${sub.total_cases}` : 'Not graded'}
-        </span>
-        {open ? <ChevronUp size={14} className="text-gray-400" /> : <ChevronDown size={14} className="text-gray-400" />}
+    <form onSubmit={save}>
+      <h2 className="h2">Your evaluation</h2>
+      <label className="flex items-center gap-3 mt-3 text-base">
+        <span className="flex-1">Final score</span>
+        <input type="number" min={0} max={100} value={score} onChange={(e) => setScore(e.target.value)} className="field !w-20 text-right" />
+        out of 100
+      </label>
+      <label className="block mt-2.5 text-base">
+        Notes
+        <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} placeholder="Strengths, concerns, recommendation" className="field mt-1.5 py-3" />
+      </label>
+      <button type="submit" disabled={state === 'saving'} className="btn btn-action mt-3 w-[150px]">
+        {state === 'saving' ? 'Saving' : state === 'saved' ? 'Saved' : 'Save evaluation'}
       </button>
-      {open && (
-        <pre className="bg-gray-900 text-gray-100 text-xs p-4 overflow-x-auto max-h-80">{sub.source_code}</pre>
-      )}
-    </div>
+      {state === 'error' && <p role="alert" className="mt-2 text-sm text-risk">Your evaluation couldn’t be saved. Please try again.</p>}
+    </form>
   )
 }
 
 export default function InterviewDetails() {
   const { id } = useParams()
-  const [activeTab, setActiveTab] = useState('Evaluation')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [session, setSession] = useState(null)
   const [problems, setProblems] = useState([])
-  const [timeline, setTimeline] = useState(null)
-  const [signals, setSignals] = useState([])
-  const [similarity, setSimilarity] = useState([])
   const [submissions, setSubmissions] = useState([])
   const [scores, setScores] = useState(null)
-  const [evalForm, setEvalForm] = useState({ final_score: '', notes: '' })
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const [review, setReview] = useState(null)
+  const [recording, setRecording] = useState(null)
+  const [problemId, setProblemId] = useState(null)
+  const [selected, setSelected] = useState(null)
+  const [actionError, setActionError] = useState('')
 
   useEffect(() => {
-    if (!id) return
     let cancelled = false
+    setLoading(true)
     ;(async () => {
       try {
         const { data: sess } = await sessionsAPI.get(id)
-        const [probs, tl, sigs, sim, subs, sc] = await Promise.all([
+        const [probs, subs, sc, rev, rec] = await Promise.all([
           loadSessionProblems(sess).catch(() => []),
-          analyticsAPI.timeline(id).then((r) => r.data).catch(() => null),
-          signalsAPI.forSession(id).then((r) => r.data).catch(() => []),
-          analyticsAPI.similarity(id).then((r) => r.data).catch(() => []),
           submissionsAPI.listForSession(id).then((r) => r.data).catch(() => []),
           analyticsAPI.score(id).then((r) => r.data).catch(() => null),
+          reviewsAPI.get(id).then((r) => r.data).catch(() => null),
+          editLogAPI.replay(id).then((r) => r.data).catch(() => null),
         ])
         if (cancelled) return
         setSession(sess)
-        setEvalForm({ final_score: sess.final_score ?? '', notes: sess.notes || '' })
         setProblems(probs)
-        setTimeline(tl)
-        setSignals(sigs)
-        setSimilarity(sim)
         setSubmissions(subs)
         setScores(sc)
+        setReview(rev)
+        setRecording(rec)
+        const first = rev?.items.find(needsDecision) ?? rev?.items[0]
+        setSelected(first?.key ?? null)
+        setProblemId(first?.problem_id ?? rec?.events.findLast((e) => e.p)?.p ?? probs[0]?.id ?? null)
       } catch (err) {
-        if (!cancelled) setError(err.response?.data?.detail || 'Could not load this interview.')
+        if (!cancelled) setError(apiErrorMessage(err, 'Could not load this interview.'))
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -168,346 +222,164 @@ export default function InterviewDetails() {
     return () => { cancelled = true }
   }, [id])
 
-  const chartData = useMemo(() => (timeline?.engagement || []).map((e) => ({
-    t: Math.round(e.elapsed_seconds / 60),
-    engagement: Math.min(100, Math.round(e.keystroke_rate)),
-    risk: timeline.signals.some((s) =>
-      s.elapsed_seconds != null &&
-      Math.abs(s.elapsed_seconds - e.elapsed_seconds) <= 30 &&
-      ['high', 'critical'].includes(s.risk_level)) ? 35 : 0,
-  })), [timeline])
+  const replay = useReplay(recording)
+  const player = useMemo(() => createPlayer(replay.events), [replay.events])
+  const index = lastIndexAt(replay.events, replay.time)
 
-  const problemTitle = (pid) => problems.find((p) => p.id === pid)?.title || 'Problem'
+  // At the end you read the problem you picked; while replaying you follow the candidate
+  const view = useMemo(() => {
+    const { shown } = player(index)
+    if (!replay.atEnd && shown) return shown
+    const last = replay.events.findLast((e) => e.p === String(problemId))
+    if (last) return { problemId: String(problemId), language: last.l, doc: documentFor(replay.events, last.p, last.l) }
+    const runs = submissions.filter((s) => s.problem_id === problemId)
+    const run = runs.find((s) => s.is_final) ?? runs[runs.length - 1]
+    return run ? { problemId, language: run.language, doc: given(run.source_code) } : null
+  }, [player, index, replay.atEnd, replay.events, problemId, submissions])
+  const lines = useMemo(() => (view ? linesOf(view.doc) : []), [view])
 
-  // Best result per problem (final submission preferred)
-  const perProblem = useMemo(() => problems.map((p) => {
-    const subs = submissions.filter((s) => s.problem_id === p.id)
-    const best = subs.find((s) => s.is_final) || subs.reduce((a, s) => (!a || s.passed_cases > a.passed_cases ? s : a), null)
-    return { problem: p, best, attempts: subs.length }
-  }), [problems, submissions])
-
-  const flaggedSignals = signals.filter((s) => ['high', 'critical', 'medium'].includes(s.risk_level))
-
-  const saveEvaluation = async (e) => {
-    e.preventDefault()
-    setSaving(true)
-    try {
-      const score = evalForm.final_score === '' ? null : Math.max(0, Math.min(100, Number(evalForm.final_score)))
-      const { data } = await sessionsAPI.update(id, { final_score: score, notes: evalForm.notes })
-      setSession(data)
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2000)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const [cancelling, setCancelling] = useState(false)
-
-  const handleCancel = async () => {
-    if (!window.confirm(`Cancel this interview? The candidate's access token will stop working.`)) return
-    setCancelling(true)
-    try {
-      const { data } = await sessionsAPI.cancel(id)
-      setSession(data)
-    } catch (err) {
-      setError(err.response?.data?.detail || 'Could not cancel this interview.')
-    } finally {
-      setCancelling(false)
-    }
-  }
-
-  if (loading) {
-    return <div className="flex items-center justify-center h-64"><Loader className="animate-spin text-blue-600" /></div>
-  }
+  if (loading) return <Loading />
   if (error) {
     return (
-      <div className="p-6">
-        <div className="bg-white border border-red-200 rounded-2xl p-6 max-w-md mx-auto text-center">
-          <AlertTriangle className="mx-auto text-red-500 mb-3" />
-          <p className="font-semibold text-gray-900 mb-1">Unable to load interview</p>
-          <p className="text-sm text-gray-500 mb-4">{error}</p>
-          <Link to="/interviews" className="text-sm font-semibold text-blue-600 hover:underline">Back to interviews</Link>
-        </div>
-      </div>
+      <main className="sheet mx-4 sm:mx-6 mt-2 px-5 sm:px-[100px] py-10 min-h-[calc(100vh-4.5rem)]">
+        <h1 className="h1">This interview couldn’t be loaded</h1>
+        <p role="alert" className="mt-1.5 text-base text-risk">{error}</p>
+        <Link to="/interviews" className="link">Back to interviews</Link>
+      </main>
     )
   }
 
-  const initials = (session.candidate_name || 'CA').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase()
-  const dateStr = new Date(session.started_at || session.created_at)
-    .toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+  const name = (session.candidate_name || 'The candidate').split(' ')[0]
+  const titleOf = (pid) => problems.find((p) => String(p.id) === String(pid))?.title
+  const items = review?.items ?? []
+  const item = items.find((i) => i.key === selected)
+  const undecided = items.filter(needsDecision).length
   const isOpen = !['completed', 'cancelled'].includes(session.status)
+  // Signals aren't tied to a problem; show them with the one on screen at the time
+  const homeOf = (i) => String(i.problem_id ?? (i.t != null && problemAt(replay.events, i.t)) ?? problems[0]?.id)
+  const hasHome = (i) => problems.some((p) => String(p.id) === homeOf(i))
+  const here = items.filter((i) => (hasHome(i) ? homeOf(i) : String(problems[0]?.id)) === String(view?.problemId ?? problemId))
+  const waitingFor = (pid) => items.filter((i) => needsDecision(i) && homeOf(i) === String(pid)).length
+  const runsHere = (recording?.runs ?? []).filter((r) => r.problem_id === String(view?.problemId) && r.t <= replay.time)
+
+  const answers = replay.atEnd && view ? (review?.answers ?? []).flatMap((a, i) => {
+    const quote = a.quote?.split('\n').find((l) => l.trim())?.trim()
+    const line = quote ? lines.findIndex((l) => l.text.includes(quote)) : -1
+    const elsewhere = quote && line < 0 && problems.some((p) => {
+      const last = replay.events.findLast((e) => e.p === String(p.id))
+      return last && documentFor(replay.events, last.p, last.l)?.text.includes(quote)
+    })
+    if (elsewhere || (line < 0 && String(view.problemId) !== String(problems[0]?.id))) return []
+    return [{ id: `answer-${i}`, line: line < 0 ? lines.length - 1 : line, node: <Answer answer={a} name={name} /> }]
+  }) : []
+
+  const decide = async (key, verdict, note) => {
+    setActionError('')
+    try {
+      const { data } = await reviewsAPI.decide(id, key, verdict, note)
+      setReview(data)
+      setScores((prev) => ({ ...prev, ...data.scores }))
+    } catch (err) { setActionError(apiErrorMessage(err, 'Could not save your decision.')) }
+  }
+  const decideIdentity = async (verdict) => {
+    setActionError('')
+    try { setReview((await reviewsAPI.decideIdentity(id, verdict)).data) }
+    catch (err) { setActionError(apiErrorMessage(err, 'Could not save your decision.')) }
+  }
+  const cancel = async () => {
+    if (!window.confirm('Cancel this interview? The candidate’s access code will stop working.')) return
+    try { setSession((await sessionsAPI.cancel(id)).data) }
+    catch (err) { setActionError(apiErrorMessage(err, 'Could not cancel this interview.')) }
+  }
+
+  const status = isOpen ? { active: 'Live now.', waiting: 'In the waiting room.', scheduled: 'Not started yet.' }[session.status]
+    : session.status === 'cancelled' ? 'Cancelled.'
+    : review?.scores?.data_quality !== 'ok' ? 'Too little monitoring data arrived to score this. Look at it yourself before relying on it.'
+    : undecided ? `${undecided} finding${undecided === 1 ? ' needs' : 's need'} your decision.`
+    : items.length ? 'You have decided on every finding.' : 'The checks found nothing.'
+  const percent = (v) => (v != null ? `${Math.round(v)}%` : 'No data')
+  const solved = problems.filter((p) => submissions.some((s) => s.problem_id === p.id && s.is_accepted)).length
 
   return (
-    <div className="p-6 space-y-5">
-      {/* Candidate header */}
-      <div className="bg-white rounded-2xl border border-gray-100 p-5 flex items-center gap-5">
-        <div className="w-16 h-16 rounded-full bg-gradient-to-br from-gray-600 to-gray-800 flex items-center justify-center text-white text-xl font-bold flex-shrink-0">
-          {initials}
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-3 mb-1">
-            <h1 className="text-2xl font-bold text-gray-900 truncate">{session.candidate_name || 'Candidate'}</h1>
-            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${STATUS_BADGE[session.status]}`}>
-              {titleCase(session.status)}
-            </span>
-          </div>
-          <div className="flex items-center gap-4 text-sm text-gray-500 flex-wrap">
-            <span>{session.title}</span>
-            {session.candidate_role && <span>👤 {session.candidate_role}</span>}
-            <span className="flex items-center gap-1.5">
-              <Clock size={13} /> {dateStr} • {session.duration_minutes} mins
-            </span>
-            {session.final_score != null && (
-              <span className="flex items-center gap-1.5">
-                <CheckCircle size={13} className="text-green-500" /> Score: {session.final_score}/100
-              </span>
+    <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(300px,364px)] gap-6 px-4 sm:px-6 pt-2 max-w-[1680px]">
+      <main className="sheet px-5 sm:pl-[22px] sm:pr-6 pt-10 pb-12 min-h-[calc(100vh-4.5rem)]">
+        <div className="md:pl-[78px] mb-7">
+          <div className="flex flex-wrap justify-between items-start gap-x-6 gap-y-2">
+            <h1 className="h1">{session.candidate_name || 'Candidate'}</h1>
+            {isOpen && (
+              <div className="flex gap-1.5">
+                <button type="button" onClick={cancel} className="btn btn-quiet">Cancel interview</button>
+                <Link to={`/live-session?session=${id}`} className="btn btn-action">Open live session</Link>
+              </div>
             )}
           </div>
-        </div>
-        {isOpen && (
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <button
-              onClick={handleCancel}
-              disabled={cancelling}
-              className="flex items-center gap-2 border border-red-200 text-red-600 rounded-lg px-4 py-2 text-sm font-semibold hover:bg-red-50 transition-colors disabled:opacity-50"
-            >
-              {cancelling ? <Loader size={13} className="animate-spin" /> : <XCircle size={13} />}
-              Cancel
-            </button>
-            <Link
-              to={`/live-session?session=${id}`}
-              className="flex items-center gap-2 bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-semibold hover:bg-blue-700 flex-shrink-0"
-            >
-              <Play size={13} fill="white" /> Open Live Session
-            </Link>
-          </div>
-        )}
-      </div>
-
-      {/* Computed scores */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <ScoreTile label="Engagement" value={scores?.engagement_score != null ? `${Math.round(scores.engagement_score)}%` : '—'} color="blue" hint={`${scores?.snapshot_count ?? 0} code snapshots`} />
-        <ScoreTile label="Focus" value={scores?.focus_score != null ? `${Math.round(scores.focus_score)}%` : '—'} color="green" />
-        <ScoreTile
-          label="Problems solved"
-          value={`${perProblem.filter((p) => p.best?.is_accepted).length}/${problems.length}`}
-          color="purple"
-          hint={`${submissions.length} code runs`}
-        />
-        <ScoreTile label="Integrity" value={scores?.integrity_score != null ? `${Math.round(scores.integrity_score)}/100` : '—'} color="orange" hint={scores?.data_quality === 'insufficient' ? 'Not enough monitoring data to score' : `${signals.length} proctoring signals`} />
-      </div>
-
-      {/* Main content */}
-      <div className="grid lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2 space-y-5">
-          {/* Behavioral timeline */}
-          <div className="bg-white rounded-2xl border border-gray-100 p-5">
-            <div className="flex items-center justify-between mb-1">
-              <div>
-                <h2 className="font-semibold text-gray-900">Behavioral Analysis Timeline</h2>
-                <p className="text-xs text-gray-400 mt-0.5">Typing rate from 30-second code snapshots, with high-risk signals marked.</p>
-              </div>
-              <div className="flex items-center gap-3 text-xs">
-                <span className="flex items-center gap-1"><span className="w-2 h-2 bg-blue-400 rounded-full" /> Keystrokes/min</span>
-                <span className="flex items-center gap-1"><span className="w-2 h-2 bg-red-500 rounded-full" /> Risk Signal</span>
-              </div>
-            </div>
-            {chartData.length ? (
-              <div className="h-48 mt-3">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={chartData} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="engGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#93C5FD" stopOpacity={0.4} />
-                        <stop offset="95%" stopColor="#93C5FD" stopOpacity={0.05} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" vertical={false} />
-                    <XAxis dataKey="t" tickFormatter={(v) => `${v}m`} tick={{ fontSize: 10, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 10, fill: '#9ca3af' }} axisLine={false} tickLine={false} />
-                    <Tooltip contentStyle={{ borderRadius: 10, border: '1px solid #e5e7eb', fontSize: 11 }} />
-                    <Area type="monotone" dataKey="engagement" name="Keystrokes/min" stroke="#93C5FD" strokeWidth={2} fill="url(#engGrad)" dot={false} />
-                    <Area type="stepAfter" dataKey="risk" name="Risk" stroke="#EF4444" strokeWidth={2} fill="none" dot={false} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            ) : (
-              <p className="text-sm text-gray-400 text-center py-10">No activity recorded yet.</p>
-            )}
-          </div>
-
-          {/* Tabs */}
-          <div className="bg-white rounded-2xl border border-gray-100 p-5">
-            <div className="flex gap-1 mb-5 border-b border-gray-100 pb-3">
-              {tabs.map((tab) => (
-                <button
-                  key={tab}
-                  onClick={() => setActiveTab(tab)}
-                  className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === tab ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-50'}`}
-                >
-                  {tab}
+          <p className="mt-1.5 text-base text-muted">
+            {session.title}{session.candidate_role && `, ${session.candidate_role}`}. {new Date(session.started_at || session.scheduled_at || session.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}, {session.duration_minutes} minutes.{session.mode === 'unattended' && ' Taken without an interviewer.'}
+          </p>
+          <p aria-live="polite" className="text-base font-medium">{status}</p>
+          {problems.length > 1 && (
+            <div role="group" aria-label="Problem" className="flex flex-wrap gap-x-6 mt-2">
+              {problems.map((p) => (
+                <button key={p.id} type="button" className="seg" aria-pressed={String(view?.problemId ?? problemId) === String(p.id)}
+                  onClick={() => { replay.seek(replay.duration); setProblemId(p.id) }}>
+                  {p.title}{waitingFor(p.id) > 0 && `, ${waitingFor(p.id)} to decide`}
                 </button>
               ))}
             </div>
-
-            {activeTab === 'Evaluation' && (
-              <div className="space-y-5">
-                {scores?.summary && (
-                  <div className="bg-blue-50 border border-blue-100 rounded-xl p-4">
-                    <p className="text-xs font-bold text-blue-700 uppercase tracking-wide mb-1">Automated summary</p>
-                    <p className="text-sm text-gray-700 leading-relaxed">{scores.summary}</p>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {perProblem.map(({ problem, best, attempts }) => (
-                    <div key={problem.id} className="bg-gray-50 rounded-xl p-3.5">
-                      <div className="flex items-center justify-between">
-                        <p className="text-sm font-semibold text-gray-900">{problem.title}</p>
-                        <span className={`text-xs font-bold ${best?.is_accepted ? 'text-emerald-600' : best ? 'text-amber-600' : 'text-gray-400'}`}>
-                          {!best ? 'Not attempted' : best.graded ? `${best.passed_cases}/${best.total_cases} tests` : 'Not graded'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-gray-400 mt-0.5">{problem.difficulty} · {attempts} run{attempts === 1 ? '' : 's'}</p>
-                    </div>
-                  ))}
-                </div>
-
-                <form onSubmit={saveEvaluation} className="space-y-3">
-                  <h3 className="text-base font-bold text-gray-900">Interviewer evaluation</h3>
-                  <div className="flex items-center gap-3">
-                    <label className="text-sm text-gray-600 w-28">Final score</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={evalForm.final_score}
-                      onChange={(e) => setEvalForm({ ...evalForm, final_score: e.target.value })}
-                      className="w-24 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      placeholder="0–100"
-                    />
-                    <span className="text-sm text-gray-400">/ 100</span>
-                  </div>
-                  <textarea
-                    value={evalForm.notes}
-                    onChange={(e) => setEvalForm({ ...evalForm, notes: e.target.value })}
-                    rows={5}
-                    placeholder="Strengths, concerns, hiring recommendation…"
-                    className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="flex items-center gap-2 bg-blue-600 text-white rounded-lg px-4 py-2 text-sm font-semibold hover:bg-blue-700 disabled:opacity-60"
-                  >
-                    {saving ? <Loader size={13} className="animate-spin" /> : saved ? <CheckCircle size={13} /> : <Save size={13} />}
-                    {saved ? 'Saved' : 'Save evaluation'}
-                  </button>
-                </form>
-              </div>
-            )}
-
-            {activeTab === 'Review' && (
-              <ReviewPanel sessionId={id} problemTitle={problemTitle} onScores={(s) => setScores((prev) => ({ ...prev, ...s }))} />
-            )}
-
-            {activeTab === 'Code Replay' && <CodeReplay sessionId={id} problemTitle={problemTitle} />}
-
-            {activeTab === 'Submissions' && (
-              submissions.length ? (
-                <div className="space-y-2">
-                  {submissions.map((s) => <SubmissionRow key={s.id} sub={s} problemTitle={problemTitle(s.problem_id)} />)}
-                </div>
-              ) : (
-                <div className="text-center py-8 text-gray-400">
-                  <Code2 size={40} className="mx-auto mb-3 opacity-40" />
-                  <p className="text-sm">No code has been run in this session yet.</p>
-                </div>
-              )
-            )}
-
-            {activeTab === 'Similarity Analysis' && (
-              similarity.length ? (
-                <div className="space-y-2">
-                  {similarity.map((r) => (
-                    <div key={r.id} className={`flex items-center gap-3 border rounded-xl px-4 py-3 ${r.is_flagged ? 'border-red-200 bg-red-50' : 'border-gray-100'}`}>
-                      <ShieldAlert size={15} className={r.is_flagged ? 'text-red-500' : 'text-gray-400'} />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-gray-900">{problemTitle(r.problem_id)} · {r.language}</p>
-                        <p className="text-xs text-gray-500">
-                          Structural {Math.round(r.structural_score)}% · Token {Math.round(r.token_score)}% · Literal {Math.round(r.literal_score)}%
-                          {r.matched_source && ` · vs ${SOURCE_LABELS[r.source_type] ?? ''}${r.matched_source}`}
-                        </p>
-                      </div>
-                      <span className={`text-sm font-bold ${r.is_flagged ? 'text-red-600' : 'text-gray-700'}`}>{Math.round(r.overall_score)}%</span>
-                    </div>
-                  ))}
-                  <Link to={`/code-analysis?session=${id}`} className="inline-flex items-center gap-1 text-blue-600 text-sm font-medium hover:underline pt-2">
-                    Open detailed code analysis
-                  </Link>
-                </div>
-              ) : (
-                <div className="text-center py-8 text-gray-400">
-                  <ShieldAlert size={40} className="mx-auto mb-3 opacity-40" />
-                  <p className="text-sm">No matches found. Code is compared with your earlier candidates’ submissions and the known solutions saved for each problem.</p>
-                </div>
-              )
-            )}
-          </div>
-        </div>
-
-        {/* Right: invite + signals */}
-        <div className="space-y-5">
-          {session.candidate_email && (
-            <div className="bg-white rounded-2xl border border-gray-100 p-5">
-              <h2 className="font-semibold text-gray-900 mb-1">Candidate access</h2>
-              <p className="text-xs text-gray-400 mb-3">
-                {session.candidate_email} · token <span className="font-mono">{session.access_token}</span>
-              </p>
-              <InviteControls session={session} onSessionChange={setSession} />
-            </div>
           )}
-          <div className="bg-white rounded-2xl border border-gray-100 p-5">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <ShieldAlert size={16} className="text-blue-600" />
-                <h2 className="font-semibold text-gray-900">Flagged Signals</h2>
-              </div>
-              <span className="bg-orange-100 text-orange-600 text-xs font-bold px-2 py-0.5 rounded-full">
-                {flaggedSignals.length} of {signals.length}
-              </span>
-            </div>
-            {flaggedSignals.length ? (
-              <div className="space-y-3 max-h-[28rem] overflow-y-auto">
-                {flaggedSignals.map((s) => <SignalCard key={s.id} signal={s} />)}
-              </div>
-            ) : (
-              <p className="text-sm text-gray-400">No medium or high-risk signals recorded.</p>
-            )}
-          </div>
-
-          <div className="bg-white rounded-2xl border border-gray-100 p-5">
-            <h2 className="font-semibold text-gray-900 mb-4">Session Timeline</h2>
-            <div className="space-y-3">
-              {[
-                { label: 'Session created', at: session.created_at },
-                session.started_at && { label: 'Interview started', at: session.started_at },
-                ...submissions.filter((s) => s.is_final).map((s) => ({ label: `Final submission: ${problemTitle(s.problem_id)}`, at: s.submitted_at })),
-                session.ended_at && { label: 'Interview ended', at: session.ended_at },
-              ].filter(Boolean).sort((a, b) => new Date(a.at) - new Date(b.at)).map(({ label, at }) => (
-                <div key={label + at} className="flex items-start gap-3">
-                  <div className="w-2.5 h-2.5 rounded-full flex-shrink-0 mt-1 bg-gray-300" />
-                  <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
-                    <p className="text-sm text-gray-700">{label}</p>
-                    <span className="text-xs text-gray-400 flex-shrink-0">{new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
-      </div>
+
+        {recording?.recorded && <div className="md:ml-[78px] mb-[34px]"><ReplayBar replay={replay} runs={recording.runs} /></div>}
+
+        {lines.length || here.length ? (
+          <MarkedCode lines={lines.length ? lines : linesOf(given(''))} language={view?.language}
+            inserts={answers}
+            notes={[
+              ...here.map((i) => ({ id: i.key, line: lineAt(lines, i.t), node: <Finding item={i} selected={i.key === selected} onSelect={() => setSelected(i.key)} /> })),
+              ...runsHere.slice(-3).map((r) => ({
+                id: `run-${r.t}`, line: Math.max(0, lines.length - 1),
+                node: <><p className="font-medium">{r.is_final ? 'Submitted this' : 'Ran the tests'}</p><p className="text-muted">{formatTime(r.t)}{r.total > 0 && `, ${r.passed} of ${r.total} passed`}</p></>,
+              })),
+            ]} />
+        ) : <p className="md:ml-[78px] text-base text-muted">{isOpen ? 'The code will appear here once the interview starts.' : 'No code was written for this problem.'}</p>}
+        {!recording?.recorded && !isOpen && <p className="md:ml-[78px] mt-6 text-sm text-muted">There is no recording of how this was written.</p>}
+
+        <div className="md:ml-[78px] mt-12 space-y-8">
+          {submissions.length > 0 && <Runs submissions={submissions} titleOf={(pid) => titleOf(pid) ?? 'Problem'} />}
+          {review && !isOpen && <Identity identity={review.identity} name={name} onDecide={decideIdentity} />}
+          {review && !isOpen && !review.consented && <p className="text-sm text-muted">{name} didn’t agree to photos being saved, so findings have no pictures. That isn’t a sign of anything.</p>}
+        </div>
+      </main>
+
+      <aside aria-label="Review" className="ground pt-10 pb-12 space-y-11">
+        {actionError && <p role="alert" className="text-base text-risk">{actionError}</p>}
+        {isOpen && session.candidate_email && (
+          <section>
+            <h2 className="h2">Invite</h2>
+            <p className="mt-1 mb-3 text-base text-muted break-words">{session.candidate_email}, access code <span className="font-mono">{session.access_token}</span></p>
+            <InviteControls session={session} onSessionChange={setSession} />
+          </section>
+        )}
+        {item && (
+          <Inspector key={item.key} item={item} problem={item.problem_id && titleOf(item.problem_id)} sessionId={id} onDecide={decide}
+            onWatch={recording?.recorded && item.t != null ? () => replay.playFrom(item.t - 3000) : null} />
+        )}
+        <Evaluation key={id} session={session} onSaved={setSession} />
+        <section>
+          <h2 className="h2">Scores</h2>
+          <dl className="mt-2 text-base leading-8">
+            {[
+              ['Integrity', scores?.integrity_score != null ? `${Math.round(scores.integrity_score)} out of 100` : 'Not scored'],
+              ['Engagement', percent(scores?.engagement_score)],
+              ['Focus', percent(scores?.focus_score)],
+              ['Problems solved', `${solved} of ${problems.length}`],
+              ['Code runs', submissions.length],
+            ].map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-4"><dt className="text-muted">{label}</dt><dd className="font-medium">{value}</dd></div>
+            ))}
+          </dl>
+        </section>
+      </aside>
     </div>
   )
 }

@@ -1,56 +1,40 @@
-/**
- * FollowUps — questions to ask about the code on screen. `prompt` is the latest
- * finding worth asking about, if there is one.
- */
-import React, { useState } from 'react'
-import { Loader, MessageCircleQuestion } from 'lucide-react'
+/** Questions worth asking about the candidate's code, shown under the lines they concern. */
+import React, { useEffect, useState } from 'react'
 import { followUpsAPI, apiErrorMessage } from '../services/api'
 
-export default function FollowUps({ sessionId, problemId, language, prompt, onAsked, onUse }) {
-  const [result, setResult] = useState(null)
-  const [loading, setLoading] = useState(false)
+export default function FollowUps({ sessionId, problemId, language, name, onSend, onClose }) {
+  const [questions, setQuestions] = useState(null)
   const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
 
-  const suggest = async () => {
-    setLoading(true)
+  useEffect(() => {
+    let cancelled = false
+    setQuestions(null)
     setError('')
-    try {
-      const target = prompt?.problemId ? prompt : { problemId, language }
-      const { data } = await followUpsAPI.suggest(sessionId, target.problemId, target.language)
-      setResult(data)
-      onAsked()
-    } catch (err) {
-      setError(apiErrorMessage(err, 'Could not suggest questions.'))
-    } finally {
-      setLoading(false)
-    }
-  }
+    followUpsAPI.suggest(sessionId, problemId, language)
+      .then(({ data }) => { if (!cancelled) setQuestions(data.questions) })
+      .catch((err) => { if (!cancelled) setError(apiErrorMessage(err, 'Could not suggest questions.')) })
+    return () => { cancelled = true }
+  }, [sessionId, problemId, language, attempt])
 
   return (
-    <div className="p-3 border-b border-gray-100 flex-shrink-0 max-h-80 overflow-y-auto">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-bold text-gray-900 flex items-center gap-1.5">
-          <MessageCircleQuestion size={13} className="text-blue-600" /> Follow-up questions
-        </h3>
-        <button type="button" onClick={suggest} disabled={loading}
-          className={`flex items-center gap-1 text-xs font-semibold rounded-lg px-2 py-1 disabled:opacity-60 ${prompt ? 'bg-blue-600 text-white hover:bg-blue-700' : 'border border-gray-200 text-gray-700 hover:bg-gray-50'}`}>
-          {loading && <Loader size={11} className="animate-spin" />} {result ? 'New ones' : 'Suggest'}
-        </button>
+    <section aria-label="Questions to ask" aria-live="polite">
+      {!questions && !error && <p className="text-base text-muted">Reading the code for good questions.</p>}
+      {error && <p className="text-base text-risk">{error}</p>}
+      <ul className="space-y-5">
+        {questions?.map((q, i) => (
+          <li key={i}>
+            {q.quote && <pre className="font-mono text-sm text-muted overflow-x-auto mb-1">{q.quote}</pre>}
+            <p className="text-xl font-semibold">{q.question}</p>
+            <p className="text-base text-muted mt-1">A good answer: {q.listen_for}</p>
+            <button type="button" className="btn btn-action mt-3" onClick={() => onSend(q.question)}>Send to {name}</button>
+          </li>
+        ))}
+      </ul>
+      <div className="flex gap-1 mt-2 -ml-[17px]">
+        {(questions || error) && <button type="button" className="btn btn-quiet" onClick={() => setAttempt((n) => n + 1)}>{error ? 'Try again' : 'Suggest others'}</button>}
+        <button type="button" className="btn btn-quiet" onClick={onClose}>Close</button>
       </div>
-      {prompt && <p className="text-xs text-gray-600 mt-1.5">{prompt.detail}. Ask how it works.</p>}
-      {error && <p className="text-xs text-red-600 mt-1.5">{error}</p>}
-      {result && (
-        <ul className="space-y-2 mt-2">
-          {result.questions.map((q, i) => (
-            <li key={i} className="border border-gray-100 rounded-lg p-2">
-              {q.quote && <pre className="text-[11px] bg-gray-50 rounded px-1.5 py-1 mb-1 overflow-x-auto">{q.quote}</pre>}
-              <p className="text-xs text-gray-800 leading-relaxed">{q.question}</p>
-              <p className="text-[11px] text-gray-500 mt-1">Listen for: {q.listen_for}</p>
-              <button type="button" onClick={() => onUse(q.question)} className="text-[11px] font-semibold text-blue-600 hover:underline mt-1">Put in chat</button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    </section>
   )
 }
